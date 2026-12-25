@@ -3,6 +3,7 @@ import path from "node:path";
 import vm from "node:vm";
 import util from "node:util";
 import Module from "node:module";
+import { pathToFileURL } from "node:url";
 
 import type { DialogLanguage } from "../../shared/dialog";
 import { EasyLogSyntaxError, transformMain, transformModule } from "./instrument";
@@ -27,6 +28,10 @@ const nativeClearImmediate = globalThis.clearImmediate;
 const nativeQueueMicrotask = globalThis.queueMicrotask;
 const nativeFetch: typeof fetch | null =
   typeof globalThis.fetch === "function" ? globalThis.fetch.bind(globalThis) : null;
+// Keep a real host dynamic import available for builtins and npm ESM packages.
+const nativeDynamicImport = new Function("specifier", "return import(specifier)") as (
+  specifier: string,
+) => Promise<any>;
 
 const DEFAULT_ASYNC_TIMEOUT_MS = 5000;
 const SETTLE_QUIET_MS = 40;
@@ -201,17 +206,26 @@ function locateError(run: Run, stack: string | null | undefined): { line: number
 
 function cleanStack(run: Run, stack: unknown): string {
   const lines = String(stack || "").split("\n");
-  const header = lines[0] || "Error";
+  const messageLines: string[] = [lines[0] || "Error"];
   const frames: string[] = [];
+  let sawFrame = false;
   for (let index = 1; index < lines.length; index += 1) {
     const raw = lines[index];
     const location = parseStackLocation(raw);
-    if (!location) continue;
+    if (!location) {
+      // Preserve multi-line messages (e.g. Prisma errors) before the frames.
+      if (!sawFrame) messageLines.push(raw);
+      continue;
+    }
+    sawFrame = true;
     if (isSamePath(location.file, run.filename) || run.localFiles.has(location.file)) {
       frames.push(raw.trim());
     }
   }
-  return frames.length > 0 ? [header, ...frames].join("\n") : header;
+  while (messageLines.length > 1 && messageLines[messageLines.length - 1].trim() === "") {
+    messageLines.pop();
+  }
+  return [...messageLines, ...frames].join("\n");
 }
 
 function normalizeError(error: unknown): { title: string; stack: string } {
@@ -743,9 +757,10 @@ function executeLocalModule(run: Run, resolvedPath: string): any {
   run.localFiles.add(resolvedPath);
 
   try {
-    const wrapper = `(function (exports, require, module, __filename, __dirname) {${transformed}\n})`;
+    const wrapper = `(function (exports, require, module, __filename, __dirname, __easylog_import) {${transformed}\n})`;
     const compiled = vm.runInContext(wrapper, run.context as vm.Context, { filename: resolvedPath });
     const moduleRequire = makeRequire(run, resolvedPath);
+    const dynamicImport = makeDynamicImport(run, resolvedPath);
     run.moduleDepth += 1;
     try {
       compiled.call(
@@ -755,6 +770,7 @@ function executeLocalModule(run: Run, resolvedPath: string): any {
         moduleObject,
         resolvedPath,
         path.dirname(resolvedPath),
+        dynamicImport,
       );
     } finally {
       run.moduleDepth = Math.max(0, run.moduleDepth - 1);
@@ -1212,6 +1228,84 @@ function makeRequire(run: Run, fromFile: string): NodeRequire {
   return easylogRequire as NodeRequire;
 }
 
+function moduleNamespace(exportsValue: unknown): Record<string, unknown> {
+  const namespace: Record<string, unknown> = {};
+  const isObject =
+    exportsValue !== null && (typeof exportsValue === "object" || typeof exportsValue === "function");
+  if (isObject && (exportsValue as { __esModule?: unknown }).__esModule === true) {
+    for (const key of Object.keys(exportsValue as object)) {
+      if (key === "__esModule") continue;
+      Object.defineProperty(namespace, key, {
+        enumerable: true,
+        get: () => (exportsValue as Record<string, unknown>)[key],
+      });
+    }
+    return namespace;
+  }
+  Object.defineProperty(namespace, "default", {
+    enumerable: true,
+    get: () => exportsValue,
+  });
+  if (isObject) {
+    for (const key of Object.keys(exportsValue as object)) {
+      if (key === "default") continue;
+      Object.defineProperty(namespace, key, {
+        enumerable: true,
+        get: () => (exportsValue as Record<string, unknown>)[key],
+      });
+    }
+  }
+  return namespace;
+}
+
+function makeDynamicImport(run: Run, fromFile: string): (specifier: unknown) => Promise<unknown> {
+  const hostRequire = createRequireFor(fromFile);
+  return (specifier: unknown): Promise<unknown> => {
+    try {
+      const request = String(specifier);
+      if (Module.isBuiltin(request) || request.startsWith("node:")) {
+        return nativeDynamicImport(request);
+      }
+
+      const isPathRequest = request.startsWith(".") || path.isAbsolute(request);
+      let resolvedLocal: string | null = null;
+      if (isPathRequest) {
+        resolvedLocal = resolveLocalFile(request, fromFile);
+        if (!resolvedLocal) {
+          const error = new Error(`Cannot find module '${request}' imported from ${fromFile}`) as Error & {
+            code?: string;
+          };
+          error.code = "MODULE_NOT_FOUND";
+          return Promise.reject(error);
+        }
+      } else {
+        resolvedLocal = resolveTsconfigSpecifier(request, fromFile);
+      }
+
+      if (resolvedLocal) {
+        const exportsValue = executeLocalModule(run, resolvedLocal);
+        return Promise.resolve(moduleNamespace(exportsValue));
+      }
+
+      let resolvedPackage: string | null = null;
+      try {
+        resolvedPackage = hostRequire.resolve(request);
+      } catch {
+        // Fall back to host resolution from the runner itself.
+      }
+      if (resolvedPackage) {
+        if (Module.isBuiltin(resolvedPackage) || resolvedPackage.startsWith("node:")) {
+          return nativeDynamicImport(resolvedPackage);
+        }
+        return nativeDynamicImport(pathToFileURL(resolvedPackage).href);
+      }
+      return nativeDynamicImport(request);
+    } catch (error) {
+      return Promise.reject(error);
+    }
+  };
+}
+
 function createSandbox(run: Run): vm.Context {
   const sandbox: Record<string, any> = {};
   const mainModule: ModuleObject = {
@@ -1233,6 +1327,7 @@ function createSandbox(run: Run): vm.Context {
   sandbox.console = createConsole(run);
   sandbox.process = createProcessProxy(run);
   sandbox.require = makeRequire(run, run.filename);
+  sandbox.__easylog_import = makeDynamicImport(run, run.filename);
   sandbox.module = mainModule;
   sandbox.exports = mainModule.exports;
   sandbox.__filename = run.filename;

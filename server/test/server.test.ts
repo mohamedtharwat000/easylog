@@ -564,6 +564,27 @@ test("reports runtime errors as error diagnostics with a range and stack", async
   assert.ok(!diagnosticText(snapshot).includes("unreachable"), "code after the throw did not run");
 });
 
+test("preserves multiline error messages before stack frames", async (t) => {
+  const { client, project } = await withClient(t, { initializationOptions: { debounceMs: 30 } });
+  const file = path.join(project, "multiline.js");
+  const source = [
+    'class MultilineError extends Error {',
+    '  constructor() { super("first line\\nsecond line detail"); this.name = "MultilineError"; }',
+    "}",
+    "throw new MultilineError();",
+  ].join("\n");
+  const uri = client.didOpen(file, source);
+
+  const snapshot = await client.waitForDiagnostics(uri, (diags) =>
+    diags.some((diag) => diag.severity === 1),
+  );
+  const error = snapshot.diagnostics.find((diag) => diag.severity === 1);
+  assert.ok(error, "error diagnostic is present");
+  assert.equal(error.range.start.line, 3);
+  assert.match(error.message, /^MultilineError: first line/);
+  assert.match(error.message, /second line detail/);
+});
+
 test("attributes errors to the right line when probes and logs share lines", async (t) => {
   const { client, project } = await withClient(t, { initializationOptions: { debounceMs: 30 } });
   const file = path.join(project, "line-map.js");
@@ -879,6 +900,59 @@ test("supports export * as namespaces and import.meta in local modules", async (
   );
   assert.equal(requireDiagnostic(snapshot, 3).severity, 4);
   assert.equal(requireDiagnostic(snapshot, 3).message.split("\n")[0], "meta 5 true true true");
+});
+
+test("supports dynamic import of aliases, local modules, builtins, and packages", async (t) => {
+  const files = {
+    "tsconfig.json": [
+      "{",
+      '  "compilerOptions": {',
+      '    "paths": {',
+      '      "@/*": ["./src/*"]',
+      "    }",
+      "  }",
+      "}",
+    ].join("\n"),
+    "node_modules/fake-esm/package.json": [
+      "{",
+      '  "name": "fake-esm",',
+      '  "type": "module",',
+      '  "exports": { "./feature": "./feature.mjs" }',
+      "}",
+    ].join("\n"),
+    "node_modules/fake-esm/feature.mjs": "export const answer = 42;\n",
+    "src/math.ts": [
+      'console.log("math module loaded");',
+      "export default function triple(n: number): number {",
+      "  return n * 3;",
+      "}",
+      "export const base = 7;",
+    ].join("\n"),
+    "src/lazy.ts": [
+      "export async function loadExtra(): Promise<number> {",
+      '  const math = await import("@/math");',
+      "  return math.base + math.default(2);",
+      "}",
+    ].join("\n"),
+    "src/main.ts": [
+      'const math = await import("@/math");',
+      'const lazy = await import("./lazy");',
+      'const path = await import("node:path");',
+      'const pkg = await import("fake-esm/feature");',
+      'console.log("dyn", math.default(2), math.base, await lazy.loadExtra(), path.basename("/a/b.txt"), pkg.answer);',
+    ].join("\n"),
+  };
+  const { client, project } = await withClient(t, { files, initializationOptions: { debounceMs: 30 } });
+  const file = path.join(project, "src", "main.ts");
+  const uri = client.didOpen(file, fs.readFileSync(file, "utf8"));
+
+  const snapshot = await client.waitForDiagnostics(uri, (diags) =>
+    diags.some((diag) => diag.range.start.line === 4),
+  );
+  const text = diagnosticText(snapshot);
+  assert.ok(!text.includes("math module loaded"), "module top-level logs are suppressed");
+  assert.equal(requireDiagnostic(snapshot, 4).severity, 4);
+  assert.equal(requireDiagnostic(snapshot, 4).message.split("\n")[0], "dyn 6 7 13 b.txt 42");
 });
 
 test("supports incremental content changes", async (t) => {

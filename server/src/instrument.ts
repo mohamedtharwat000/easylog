@@ -197,6 +197,18 @@ const easylogImportMetaPlugin: babel.PluginObj = {
   },
 };
 
+// Route `import(...)` through the runner so it can resolve tsconfig aliases,
+// transpile local TypeScript modules, and load packages from the right project.
+const easylogDynamicImportPlugin: babel.PluginObj = {
+  name: "easylog-dynamic-import",
+  visitor: {
+    CallExpression(callPath: NodePath<t.CallExpression>) {
+      if (!t.isImport(callPath.node.callee)) return;
+      callPath.node.callee = t.identifier("__easylog_import");
+    },
+  },
+};
+
 const TIMER_CALLS = new Set([
   "setTimeout",
   "setInterval",
@@ -389,6 +401,7 @@ function finishTransform(code: string, filename: string): string {
       presets,
       plugins: [
         easylogImportMetaPlugin,
+        easylogDynamicImportPlugin,
         transformExportNamespaceFrom,
         [
           transformModulesCommonjs,
