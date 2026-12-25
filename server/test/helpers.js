@@ -106,10 +106,15 @@ class LspClient {
 
     if (message.method === "textDocument/publishDiagnostics") {
       const params = message.params || {};
+      const diagnostics = (params.diagnostics || []).map((diagnostic) => ({
+        ...diagnostic,
+        rawMessage: diagnostic.message,
+        message: diagnosticMessageText(diagnostic.message),
+      }));
       const snapshot = {
         uri: params.uri,
         version: params.version,
-        diagnostics: params.diagnostics || [],
+        diagnostics,
         seq: ++this.seq,
         at: Date.now(),
       };
@@ -259,6 +264,12 @@ class LspClient {
   }
 }
 
+function diagnosticMessageText(message) {
+  if (typeof message === "string") return message;
+  if (message && typeof message.value === "string") return message.value;
+  return "";
+}
+
 function diagnosticText(snapshot) {
   return (snapshot.diagnostics || []).map((diag) => diag.message).join("\n");
 }
@@ -272,6 +283,7 @@ function findDiagnostic(snapshot, line) {
 module.exports = {
   LspClient,
   SERVER_ENTRY,
+  diagnosticMessageText,
   diagnosticText,
   findDiagnostic,
   languageIdFor,

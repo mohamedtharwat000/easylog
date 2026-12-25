@@ -3,28 +3,23 @@
 /**
  * EasyLog — language server.
  *
- * Speaks LSP over stdio. Evaluates JavaScript/TypeScript documents in a
- * persistent runner child process (spawned once per document), collects value
- * probes and console output, and publishes them as inline diagnostics
- * (zero-width hint diagnostics anchored at the end of each line). Hovering a
- * line returns the full multi-line output for that line.
+ * Speaks LSP over stdio. Each document is evaluated in its own persistent
+ * runner process (see runner-client.js); the resulting events are published
+ * as inline hint diagnostics, with full output available on hover.
  */
 
 const fs = require("node:fs");
 const path = require("node:path");
-const os = require("node:os");
-const crypto = require("node:crypto");
-const { fork } = require("node:child_process");
 const { fileURLToPath } = require("node:url");
-const util = require("node:util");
 
-const { capText } = require("./format");
+const { buildDiagnostics, hoverMarkdown, messageText } = require("./diagnostics");
+const { formatDuration } = require("./format");
+const { debugLog, log } = require("./logging");
+const { PAUSE_POLL_MS, ensurePauseDir, isGloballyDisabled, isPaused } = require("./pause");
+const { RUNNER_PATH, RunnerClient } = require("./runner-client");
 
 const SERVER_NAME = "easylog";
 const SERVER_VERSION = "0.1.0";
-
-const MAX_INLINE_ITEMS = 5;
-const MAX_MESSAGE_LENGTH = 24000;
 
 const DEFAULT_CONFIG = Object.freeze({
   debounceMs: 300,
@@ -36,82 +31,6 @@ const DEFAULT_CONFIG = Object.freeze({
   maxFileSizeBytes: 512 * 1024,
   maxRunners: 2,
 });
-
-// Idle runner processes exit after this long without a run. Each runner is a
-// Node.js process (with Babel loaded), so keeping them alive for every open
-// file in a project gets expensive; the next edit starts a fresh one.
-const RUNNER_IDLE_MS = (() => {
-  const raw = Number(process.env.EASYLOG_RUNNER_IDLE_MS);
-  return Number.isFinite(raw) && raw > 0 ? raw : 30000;
-})();
-
-// Per-file pause markers are created/removed by `bin/easylog-toggle` (run from
-// a Zed task). While a document's marker exists its inline output is cleared
-// and nothing runs; removing the marker resumes it. Markers live outside Zed
-// so a paused file stays paused across editor restarts.
-const PAUSE_DIR = (() => {
-  const raw = process.env.EASYLOG_PAUSE_DIR;
-  return raw && raw.trim() ? raw.trim() : path.join(os.homedir(), ".easylog", "paused");
-})();
-const PAUSE_POLL_MS = (() => {
-  const raw = Number(process.env.EASYLOG_PAUSE_POLL_MS);
-  return Number.isFinite(raw) && raw > 0 ? raw : 150;
-})();
-
-function pausePathCandidates(filename) {
-  const resolved = path.resolve(filename);
-  const candidates = new Set([resolved]);
-  try {
-    // Same canonical form as bin/easylog-toggle: real parent folder + name.
-    candidates.add(path.join(fs.realpathSync(path.dirname(resolved)), path.basename(resolved)));
-  } catch (error) {
-    // Directory unavailable (e.g. file not on disk yet); keep the resolved path.
-  }
-  return Array.from(candidates);
-}
-
-function pauseMarkerPath(canonicalPath) {
-  const key = crypto.createHash("sha256").update(canonicalPath, "utf8").digest("hex").slice(0, 32);
-  return path.join(PAUSE_DIR, key);
-}
-
-function isPausedOnDisk(filename) {
-  for (const candidate of pausePathCandidates(filename)) {
-    if (fs.existsSync(pauseMarkerPath(candidate))) return true;
-  }
-  return false;
-}
-
-const RUNNER_PATH = fs.existsSync(path.join(__dirname, "easylog-runner.cjs"))
-  ? path.join(__dirname, "easylog-runner.cjs")
-  : path.join(__dirname, "runner.js");
-
-// ---------------------------------------------------------------------------
-// Logging (stderr only — stdout is reserved for the LSP wire protocol)
-// ---------------------------------------------------------------------------
-
-function log(...args) {
-  try {
-    process.stderr.write(`[easylog] ${util.format(...args)}\n`);
-  } catch (error) {
-    // Ignore logging failures.
-  }
-}
-
-// Optional file logging for troubleshooting inside Zed, where the language
-// server's stderr is not easy to see. Enable by setting the environment
-// variable `EASYLOG_DEBUG_LOG` to a writable file path, e.g. through
-// `lsp.easylog.binary.env` in Zed's settings.
-const DEBUG_LOG_FILE = process.env.EASYLOG_DEBUG_LOG || "";
-
-function debugLog(...args) {
-  if (!DEBUG_LOG_FILE) return;
-  try {
-    fs.appendFileSync(DEBUG_LOG_FILE, `${new Date().toISOString()} ${util.format(...args)}\n`);
-  } catch (error) {
-    // Ignore logging failures.
-  }
-}
 
 // ---------------------------------------------------------------------------
 // Minimal JSON-RPC / LSP transport
@@ -232,7 +151,7 @@ function mergeConfig(current, raw) {
 }
 
 // ---------------------------------------------------------------------------
-// Documents
+// Document text helpers and state
 // ---------------------------------------------------------------------------
 
 function languageExtension(languageId) {
@@ -297,7 +216,6 @@ class Document {
   constructor(server, uri, languageId, text, version) {
     this.server = server;
     this.uri = uri;
-    this.languageId = languageId;
     this.version = Number.isFinite(version) ? version : 0;
     this.filename = resolveDocumentPath(uri, languageId, server.workspaceRoot);
     this.timer = null;
@@ -326,9 +244,7 @@ class Document {
       const starts = computeLineStarts(this.text);
       const start = positionToOffset(this.text, starts, change.range.start);
       const end = positionToOffset(this.text, starts, change.range.end);
-      const from = Math.min(start, end);
-      const to = Math.max(start, end);
-      this.setText(this.text.slice(0, from) + change.text + this.text.slice(to));
+      this.setText(this.text.slice(0, Math.min(start, end)) + change.text + this.text.slice(Math.max(start, end)));
     }
   }
 
@@ -337,388 +253,27 @@ class Document {
     return this.lines[line].length;
   }
 
-  dispose() {
+  /** Cancel scheduled/active work and stop this document's runner. */
+  stop() {
     if (this.timer) {
       clearTimeout(this.timer);
       this.timer = null;
     }
     if (this.run) {
       this.run.stale = true;
+      this.run.settled = true;
       this.run = null;
     }
     if (this.runner) {
       this.runner.destroy();
       this.runner = null;
     }
+  }
+
+  dispose() {
+    this.stop();
     this.lineDetails.clear();
   }
-}
-
-// ---------------------------------------------------------------------------
-// Runner process client (one per document)
-// ---------------------------------------------------------------------------
-
-class RunnerClient {
-  constructor(server, doc) {
-    this.server = server;
-    this.doc = doc;
-    this.child = null;
-    this.currentRun = null;
-    this.lastPongAt = 0;
-    this.watchdog = null;
-    this.idleTimer = null;
-  }
-
-  isAlive() {
-    const child = this.child;
-    return Boolean(child && child.exitCode === null && child.signalCode === null && !child.killed && child.connected);
-  }
-
-  spawn() {
-    const cwd = this.server.runnerCwd(this.doc);
-    const env = { ...process.env };
-    delete env.NODE_OPTIONS;
-    delete env.ELECTRON_RUN_AS_NODE;
-
-    const child = fork(RUNNER_PATH, [], {
-      cwd,
-      env,
-      stdio: ["ignore", "pipe", "pipe", "ipc"],
-      execPath: process.execPath,
-    });
-    this.child = child;
-    this.lastPongAt = Date.now();
-
-    child.on("message", (message) => this.onMessage(child, message));
-    child.on("error", (error) => log("runner process error:", error && error.message));
-    child.on("exit", (code, signal) => this.onExit(child, code, signal));
-    if (child.stdout) {
-      child.stdout.on("data", (chunk) => {
-        try {
-          process.stderr.write(`[easylog-runner] ${chunk}`);
-        } catch (error) {
-          // Ignore.
-        }
-      });
-    }
-    if (child.stderr) {
-      child.stderr.on("data", (chunk) => {
-        try {
-          process.stderr.write(`[easylog-runner] ${chunk}`);
-        } catch (error) {
-          // Ignore.
-        }
-      });
-    }
-
-    log(`started runner pid ${child.pid} for ${path.basename(this.doc.filename)} (cwd ${cwd})`);
-    debugLog(`runner started pid ${child.pid} for ${path.basename(this.doc.filename)} (cwd ${cwd})`);
-  }
-
-  ensureChild() {
-    if (!this.isAlive()) {
-      this.child = null;
-      this.spawn();
-    }
-    return this.child;
-  }
-
-  /** Kill the current child process without reporting it as a crash. */
-  killChild(signal = "SIGKILL") {
-    const child = this.child;
-    this.child = null;
-    if (!child) return;
-    try {
-      child.kill(signal);
-    } catch (error) {
-      // Process may already be gone.
-    }
-  }
-
-  stopWatchdog() {
-    if (this.watchdog) {
-      clearInterval(this.watchdog);
-      this.watchdog = null;
-    }
-  }
-
-  clearIdleTimer() {
-    if (this.idleTimer) {
-      clearTimeout(this.idleTimer);
-      this.idleTimer = null;
-    }
-  }
-
-  scheduleIdleShutdown() {
-    this.clearIdleTimer();
-    this.idleTimer = setTimeout(() => {
-      this.idleTimer = null;
-      const run = this.currentRun;
-      if (run && !run.settled) return;
-      const doc = this.doc;
-      if (doc.runner === this) doc.runner = null;
-      this.currentRun = null;
-      this.killChild();
-      debugLog(`runner stopped after ${RUNNER_IDLE_MS}ms idle for ${path.basename(doc.filename)}`);
-    }, RUNNER_IDLE_MS);
-  }
-
-  destroy() {
-    this.clearIdleTimer();
-    this.stopWatchdog();
-    const run = this.currentRun;
-    this.currentRun = null;
-    if (run) {
-      run.stale = true;
-      run.settled = true;
-    }
-    this.killChild();
-  }
-
-  startRun(run, message) {
-    this.clearIdleTimer();
-    const previous = this.currentRun;
-    if (previous && !previous.settled) {
-      // The previous run is still executing (possibly stuck in a synchronous
-      // loop). Restart the process so this run starts from a clean slate.
-      const child = this.child;
-      if (child && child.connected) {
-        try {
-          child.send({ type: "cancel", id: previous.id });
-        } catch (error) {
-          // Ignore send errors; we are about to kill it.
-        }
-      }
-      this.killChild();
-    }
-
-    this.currentRun = run;
-    this.lastPongAt = Date.now();
-    const child = this.ensureChild();
-
-    try {
-      child.send({ ...message, type: "run" });
-    } catch (error) {
-      log("failed to send run to runner:", error && error.message);
-      this.server.onRunnerCrash(run, "Unable to start the EasyLog runner process.");
-      return;
-    }
-
-    if (!this.watchdog) {
-      this.watchdog = setInterval(() => this.tick(), 100);
-    }
-  }
-
-  tick() {
-    const run = this.currentRun;
-    const child = this.child;
-    if (!run || run.settled || !child) return;
-
-    if (!this.isAlive()) {
-      // The exit handler takes care of reporting; nothing to ping.
-      return;
-    }
-
-    // A pong is only processed while the runner's event loop is responsive.
-    // If the event loop is blocked by user code, no pong arrives and we treat
-    // the run as stuck once `syncTimeoutMs` has elapsed.
-    const stalledFor = Date.now() - this.lastPongAt;
-    if (stalledFor > this.server.config.syncTimeoutMs) {
-      const timeout = this.server.config.syncTimeoutMs;
-      this.killChild();
-      this.stopWatchdog();
-      this.clearIdleTimer();
-      if (this.currentRun === run) this.currentRun = null;
-      this.server.onRunnerTimeout(run, timeout);
-      return;
-    }
-
-    try {
-      child.send({ type: "ping", at: Date.now() });
-    } catch (error) {
-      // The exit handler will report the crash if the channel is broken.
-    }
-  }
-
-  onMessage(child, message) {
-    if (child !== this.child || !message || typeof message !== "object") return;
-
-    if (message.type === "pong") {
-      this.lastPongAt = Date.now();
-      return;
-    }
-    if (message.type === "ready") {
-      return;
-    }
-
-    const run = this.currentRun;
-    if (!run || message.id !== run.id) return;
-
-    if (message.type === "events") {
-      this.server.onRunEvents(run, message.events);
-    } else if (message.type === "topLevelSettled") {
-      run.topLevelSettled = true;
-      this.lastPongAt = Date.now();
-    } else if (message.type === "settled") {
-      if (!run.settled) {
-        run.topLevelSettled = true;
-        this.server.onRunSettled(run);
-        this.stopWatchdog();
-        this.scheduleIdleShutdown();
-      }
-    }
-  }
-
-  onExit(child, code, signal) {
-    if (child !== this.child) return;
-    this.child = null;
-    this.stopWatchdog();
-    this.clearIdleTimer();
-    const run = this.currentRun;
-    if (!run || run.settled) return;
-    this.currentRun = null;
-    if (run.stale) return;
-    const reason = signal ? `signal ${signal}` : `exit code ${code}`;
-    this.server.onRunnerCrash(run, `EasyLog runner stopped unexpectedly (${reason}).`);
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Diagnostics rendering
-// ---------------------------------------------------------------------------
-
-function sanitizePreview(value) {
-  return String(value ?? "")
-    .replace(/\r\n?/g, "\n")
-    .replace(/\s*\n\s*/g, " ⏎ ")
-    .trim();
-}
-
-function formatEventDetail(event) {
-  if (event.kind === "value") {
-    return sanitizePreview(event.preview) || "(undefined)";
-  }
-  if (event.kind === "log") {
-    const method = event.method && event.method !== "log" ? `console.${event.method}` : "log";
-    return `[${method}] ${event.text ?? event.preview ?? ""}`;
-  }
-  if (event.kind === "info") {
-    return `[EasyLog] ${event.text ?? event.preview ?? ""}`;
-  }
-  return String(event.text ?? event.preview ?? "");
-}
-
-function clampPosition(lines, line, character) {
-  const safeLine = Math.max(0, Math.min(lines.length - 1, Math.trunc(Number(line) || 0)));
-  const maxCharacter = lines[safeLine] ? lines[safeLine].length : 0;
-  const safeCharacter = Math.max(0, Math.min(maxCharacter, Math.trunc(Number(character) || 0)));
-  return { line: safeLine, character: safeCharacter };
-}
-
-function buildErrorRange(lines, event) {
-  const start = clampPosition(lines, event.line, event.column);
-  let end = clampPosition(lines, event.endLine ?? event.line, event.endColumn ?? (Number(event.column) || 0) + 1);
-  if (end.line < start.line || (end.line === start.line && end.character < start.character)) {
-    end = { line: start.line, character: start.character };
-  }
-  if (end.line === start.line && end.character === start.character) {
-    const lineLength = lines[start.line] ? lines[start.line].length : 0;
-    if (start.character < lineLength) {
-      end = { line: start.line, character: start.character + 1 };
-    } else if (start.character > 0) {
-      start.character -= 1;
-    }
-  }
-  return {
-    start: { line: start.line, character: start.character },
-    end: { line: end.line, character: end.character },
-  };
-}
-
-function buildDiagnostics(doc, run) {
-  const diagnostics = [];
-  const lineDetails = new Map();
-  const lines = doc.lines;
-  const lineNumbers = Array.from(run.eventsByLine.keys()).sort((a, b) => a - b);
-
-  for (const lineNumber of lineNumbers) {
-    if (!Number.isInteger(lineNumber) || lineNumber < 0 || lineNumber >= lines.length) continue;
-    const events = run.eventsByLine.get(lineNumber);
-    if (!events || events.length === 0) continue;
-
-    const errors = [];
-    const infoEvents = [];
-    for (const event of events) {
-      if (!event) continue;
-      if (event.kind === "error") errors.push(event);
-      else infoEvents.push(event);
-    }
-
-    const seen = new Set();
-    const items = [];
-    for (const event of infoEvents) {
-      const preview = sanitizePreview(event.preview);
-      if (!preview) continue;
-      if (seen.has(preview)) continue;
-      seen.add(preview);
-      items.push({ event, preview });
-    }
-
-    if (errors.length === 0 && items.length === 0) continue;
-
-    const parts = [];
-    if (errors.length > 0) {
-      parts.push(sanitizePreview(errors[0].preview) || "Error");
-    }
-    const shown = items.slice(0, MAX_INLINE_ITEMS);
-    for (const item of shown) parts.push(item.preview);
-    if (items.length > shown.length) {
-      parts.push(`… (+${items.length - shown.length} more)`);
-    }
-    const previewLine = parts.join("  │  ");
-
-    const detailLines = [];
-    for (const error of errors) {
-      detailLines.push(String(error.text || error.preview || "Error").trimEnd());
-    }
-    for (const item of items) {
-      detailLines.push(formatEventDetail(item.event).trimEnd());
-    }
-
-    const message = capText([previewLine, ...detailLines].join("\n"), MAX_MESSAGE_LENGTH);
-    lineDetails.set(lineNumber, message);
-
-    const lineLength = lines[lineNumber].length;
-    if (errors.length > 0) {
-      diagnostics.push({
-        range: buildErrorRange(lines, errors[0]),
-        severity: 1,
-        source: "EasyLog",
-        code: "easylog-error",
-        message,
-      });
-    } else {
-      diagnostics.push({
-        range: {
-          start: { line: lineNumber, character: lineLength },
-          end: { line: lineNumber, character: lineLength },
-        },
-        severity: 4,
-        source: "EasyLog",
-        code: "easylog-value",
-        message,
-      });
-    }
-  }
-
-  return { diagnostics, lineDetails };
-}
-
-function toMarkdownCodeBlock(text) {
-  const runs = String(text).match(/`+/g) || [];
-  const longest = runs.reduce((max, run) => Math.max(max, run.length), 0);
-  const fence = "`".repeat(Math.max(3, longest + 1));
-  return `${fence}text\n${text}\n${fence}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -758,64 +313,60 @@ class EasyLogServer {
     this.workspaceRoot = process.cwd();
     this.runSeq = 0;
     this.activitySeq = 0;
-    this.exitRequested = false;
-    this.shutdownRequested = false;
+    this.disposed = false;
+    this.globalDisabled = isGloballyDisabled();
 
-    try {
-      fs.mkdirSync(PAUSE_DIR, { recursive: true });
-    } catch (error) {
-      log("unable to create pause directory:", error && error.message);
-    }
-    this.pauseTimer = setInterval(() => this.reconcilePausedDocs(), PAUSE_POLL_MS);
+    const pauseDirError = ensurePauseDir();
+    if (pauseDirError) log("unable to create pause directory:", pauseDirError.message);
+    this.pauseTimer = setInterval(() => this.reconcileDocs(), PAUSE_POLL_MS);
     if (this.pauseTimer.unref) this.pauseTimer.unref();
 
     connection.onMessage((message) => this.handleMessage(message));
   }
 
-  // -- Pausing (start/stop) per file ----------------------------------------
+  // -- Pausing / global switch ----------------------------------------------
 
-  reconcilePausedDocs() {
-    for (const doc of Array.from(this.docs.values())) {
-      this.reconcilePaused(doc);
+  reconcileDocs() {
+    const disabled = isGloballyDisabled();
+    if (disabled !== this.globalDisabled) {
+      this.globalDisabled = disabled;
+      debugLog(disabled ? "globally disabled" : "globally enabled");
     }
+    for (const doc of this.docs.values()) this.reconcilePaused(doc);
   }
 
   /**
-   * Sync a document's paused flag with the marker directory. Returns whether
-   * the document is paused. Pausing clears output and stops the runner;
+   * Sync a document with the global switch and its per-file marker. Returns
+   * whether the document is stopped. Stopping clears output and its runner;
    * resuming schedules a fresh run.
    */
   reconcilePaused(doc) {
     if (!doc || !this.docs.has(doc.uri)) return Boolean(doc && doc.paused);
-    const paused = isPausedOnDisk(doc.filename);
-    if (paused === doc.paused) return paused;
-    doc.paused = paused;
-    if (paused) {
-      this.pauseDoc(doc);
+    const filePaused = isPaused(doc.filename);
+    const stopped = this.globalDisabled || filePaused;
+    if (stopped === doc.paused) return stopped;
+
+    doc.paused = stopped;
+    if (stopped) {
+      this.stopDoc(doc);
+      debugLog(
+        filePaused
+          ? `paused ${path.basename(doc.filename)}`
+          : `globally disabled: stopped ${path.basename(doc.filename)}`,
+      );
     } else {
       debugLog(`resumed ${path.basename(doc.filename)}`);
       this.scheduleRun(doc, 0);
     }
-    return paused;
+    return stopped;
   }
 
-  pauseDoc(doc) {
-    if (doc.timer) {
-      clearTimeout(doc.timer);
-      doc.timer = null;
-    }
-    if (doc.run) {
-      doc.run.stale = true;
-      doc.run.settled = true;
-      doc.run = null;
-    }
-    if (doc.runner) {
-      doc.runner.destroy();
-      doc.runner = null;
-    }
+  stopDoc(doc) {
+    doc.stop();
     this.clearDiagnostics(doc);
-    debugLog(`paused ${path.basename(doc.filename)}`);
   }
+
+  // -- Running documents ----------------------------------------------------
 
   runnerCwd(doc) {
     const candidates = [this.workspaceRoot, path.dirname(doc.filename), process.cwd()];
@@ -845,7 +396,7 @@ class EasyLogServer {
     if (!this.docs.has(doc.uri)) return;
     debugLog(
       `publish diagnostics ${path.basename(doc.filename)} v${Number.isFinite(version) ? version : doc.version}: ${diagnostics.length} item(s)`,
-      diagnostics.slice(0, 6).map((diag) => `L${diag.range.start.line + 1}: ${String(diag.message).split("\n")[0]}`),
+      diagnostics.slice(0, 6).map((diag) => `L${diag.range.start.line + 1}: ${messageText(diag.message).split("\n")[0]}`),
     );
     this.conn.notify("textDocument/publishDiagnostics", {
       uri: doc.uri,
@@ -877,10 +428,9 @@ class EasyLogServer {
   }
 
   /**
-   * Bound the number of live runner processes per workspace. When a document
-   * needs a runner and we are at the limit, stop the runner belonging to the
-   * least recently edited other document. Its previously published values
-   * stay visible; the next edit starts a new runner for it.
+   * Bound the number of live runner processes per workspace. When at the
+   * limit, stop the runner of the least recently edited other document. Its
+   * published output stays visible until the next edit restarts a runner.
    */
   ensureRunnerCapacity(doc) {
     const max = Math.max(1, Math.trunc(this.config.maxRunners) || 1);
@@ -891,8 +441,7 @@ class EasyLogServer {
     if (withRunners.length < max) return;
 
     withRunners.sort((a, b) => a.lastActive - b.lastActive);
-    const excess = withRunners.length - max + 1;
-    for (let index = 0; index < excess; index += 1) {
+    for (let index = 0; index < withRunners.length - max + 1; index += 1) {
       const victim = withRunners[index];
       const runner = victim.runner;
       victim.runner = null;
@@ -911,11 +460,7 @@ class EasyLogServer {
 
     const skipReason = this.shouldSkip(doc);
     if (skipReason) {
-      if (doc.run) {
-        doc.run.stale = true;
-        doc.run = null;
-      }
-      this.clearDiagnostics(doc);
+      this.stopDoc(doc);
       return;
     }
 
@@ -925,16 +470,13 @@ class EasyLogServer {
       doc.runner = new RunnerClient(this, doc);
     }
 
-    const previous = doc.run;
-    if (previous) previous.stale = true;
-
+    if (doc.run) doc.run.stale = true;
     const run = {
       id: ++this.runSeq,
       doc,
       version: doc.version,
       stale: false,
       settled: false,
-      topLevelSettled: false,
       eventsByLine: new Map(),
     };
     doc.run = run;
@@ -969,7 +511,6 @@ class EasyLogServer {
       }
       bucket.push(event);
     }
-
     this.republish(run);
   }
 
@@ -987,54 +528,40 @@ class EasyLogServer {
       bucket = [];
       run.eventsByLine.set(0, bucket);
     }
-    bucket.push({
-      kind: "error",
-      line: 0,
-      column: 0,
-      endLine: 0,
-      endColumn: 1,
-      preview,
-      text,
-    });
+    bucket.push({ kind: "error", line: 0, column: 0, endLine: 0, endColumn: 1, preview, text });
   }
 
   onRunSettled(run) {
     if (!run || run.stale) return;
     run.settled = true;
-    run.topLevelSettled = true;
+    this.republish(run);
+  }
+
+  finishWithError(run, preview, text) {
+    if (!run) return;
+    if (run.stale) {
+      run.settled = true;
+      return;
+    }
+    run.settled = true;
+    this.appendInfoError(run, preview, text);
     this.republish(run);
   }
 
   onRunnerTimeout(run, timeoutMs) {
-    if (!run) return;
-    if (run.stale) {
-      if (!run.settled) run.settled = true;
-      return;
-    }
-    run.settled = true;
-    run.topLevelSettled = true;
-    const duration = timeoutMs >= 1000 ? `${timeoutMs / 1000}s` : `${timeoutMs}ms`;
-    const preview = `Execution timed out after ${duration} — possible infinite loop or blocking code`;
-    const text =
+    const duration = formatDuration(timeoutMs);
+    this.finishWithError(
+      run,
+      `Execution timed out after ${duration} — possible infinite loop or blocking code`,
       `EasyLog stopped this run after ${duration} because the code did not yield back to the runner. ` +
-      `This usually means an infinite loop or a long synchronous task. ` +
-      `You can raise the limit with the "syncTimeoutMs" setting or remove the blocking code.`;
-    this.appendInfoError(run, preview, text);
-    this.republish(run);
+        `This usually means an infinite loop or a long synchronous task. ` +
+        `You can raise the limit with the "syncTimeoutMs" setting or remove the blocking code.`,
+    );
   }
 
   onRunnerCrash(run, reason) {
-    if (!run) return;
-    if (run.stale) {
-      if (!run.settled) run.settled = true;
-      return;
-    }
-    run.settled = true;
-    run.topLevelSettled = true;
     const preview = "EasyLog runner stopped unexpectedly";
-    const text = `${preview}: ${reason}`;
-    this.appendInfoError(run, preview, text);
-    this.republish(run);
+    this.finishWithError(run, preview, `${preview}: ${reason}`);
   }
 
   // -- LSP handlers ---------------------------------------------------------
@@ -1053,11 +580,11 @@ class EasyLogServer {
         this.handleNotification(method, params);
       }
     } catch (error) {
-      const message = error && error.message ? error.message : String(error);
+      const errorMessage = error && error.message ? error.message : String(error);
       log(`error handling ${method}:`, error && error.stack ? error.stack : error);
       if (isRequest) {
         const code = error && Number.isInteger(error.code) && error.code <= -32000 ? error.code : -32603;
-        this.conn.respondError(id, code, message);
+        this.conn.respondError(id, code, errorMessage);
       }
     }
   }
@@ -1067,7 +594,6 @@ class EasyLogServer {
       case "initialize":
         return this.initialize(params);
       case "shutdown":
-        this.shutdownRequested = true;
         return null;
       case "textDocument/hover":
         return this.hover(params);
@@ -1078,13 +604,6 @@ class EasyLogServer {
 
   handleNotification(method, params) {
     switch (method) {
-      case "initialized":
-        return;
-      case "exit":
-        this.exitRequested = true;
-        this.disposeAll();
-        setTimeout(() => process.exit(0), 0);
-        return;
       case "textDocument/didOpen":
         return this.didOpen(params);
       case "textDocument/didChange":
@@ -1095,9 +614,12 @@ class EasyLogServer {
         return this.didSave(params);
       case "workspace/didChangeConfiguration":
         return this.didChangeConfiguration(params);
-      case "$/cancelRequest":
+      case "exit":
+        this.disposeAll();
+        setTimeout(() => process.exit(0), 0);
         return;
       default:
+        // `initialized`, `$/cancelRequest`, etc. need no action.
         return;
     }
   }
@@ -1108,9 +630,7 @@ class EasyLogServer {
     }
     this.workspaceRoot = workspaceRootFromInitialize(params);
 
-    log(
-      `initialized (root ${this.workspaceRoot}, config ${JSON.stringify(this.config)}, runner ${RUNNER_PATH})`,
-    );
+    log(`initialized (root ${this.workspaceRoot}, config ${JSON.stringify(this.config)}, runner ${RUNNER_PATH})`);
 
     return {
       capabilities: {
@@ -1121,10 +641,7 @@ class EasyLogServer {
         },
         hoverProvider: true,
       },
-      serverInfo: {
-        name: SERVER_NAME,
-        version: SERVER_VERSION,
-      },
+      serverInfo: { name: SERVER_NAME, version: SERVER_VERSION },
     };
   }
 
@@ -1134,8 +651,8 @@ class EasyLogServer {
 
     const existing = this.docs.get(textDocument.uri);
     if (existing) {
+      this.docs.delete(existing.uri);
       existing.dispose();
-      this.docs.delete(textDocument.uri);
     }
 
     const doc = new Document(
@@ -1158,7 +675,6 @@ class EasyLogServer {
     doc.applyChanges(params.contentChanges);
     if (Number.isFinite(textDocument.version)) doc.version = textDocument.version;
     if (doc.run) doc.run.stale = true;
-
     this.scheduleRun(doc, this.config.debounceMs);
   }
 
@@ -1166,8 +682,7 @@ class EasyLogServer {
     const textDocument = params && params.textDocument;
     if (!textDocument || typeof textDocument.uri !== "string") return;
     const doc = this.docs.get(textDocument.uri);
-    if (!doc) return;
-    this.scheduleRun(doc, 0);
+    if (doc) this.scheduleRun(doc, 0);
   }
 
   didClose(params) {
@@ -1175,18 +690,14 @@ class EasyLogServer {
     if (!textDocument || typeof textDocument.uri !== "string") return;
     const doc = this.docs.get(textDocument.uri);
     if (!doc) return;
+
     this.docs.delete(doc.uri);
     doc.dispose();
-    // Clear any diagnostics still attached to the closed document.
-    try {
-      this.conn.notify("textDocument/publishDiagnostics", {
-        uri: doc.uri,
-        version: doc.version,
-        diagnostics: [],
-      });
-    } catch (error) {
-      // Ignore.
-    }
+    this.conn.notify("textDocument/publishDiagnostics", {
+      uri: doc.uri,
+      version: doc.version,
+      diagnostics: [],
+    });
   }
 
   didChangeConfiguration(params) {
@@ -1199,7 +710,7 @@ class EasyLogServer {
     }
     log(`configuration updated ${JSON.stringify(this.config)}`);
     for (const doc of this.docs.values()) {
-      if (doc.uri) this.scheduleRun(doc, Math.min(50, this.config.debounceMs));
+      this.scheduleRun(doc, Math.min(50, this.config.debounceMs));
     }
   }
 
@@ -1209,24 +720,24 @@ class EasyLogServer {
     if (!position || !textDocument || typeof textDocument.uri !== "string") return null;
     const doc = this.docs.get(textDocument.uri);
     if (!doc) return null;
-    const line = Number(position.line);
+
+    const line = Math.trunc(Number(position.line));
     if (!Number.isFinite(line)) return null;
-    const details = doc.lineDetails.get(line);
-    if (!details) return null;
-    const lineLength = doc.lineLength(line);
+    const detail = doc.lineDetails.get(line);
+    if (!detail) return null;
+
     return {
-      contents: {
-        kind: "markdown",
-        value: toMarkdownCodeBlock(details),
-      },
+      contents: { kind: "markdown", value: hoverMarkdown(line, detail) },
       range: {
         start: { line, character: 0 },
-        end: { line, character: lineLength },
+        end: { line, character: doc.lineLength(line) },
       },
     };
   }
 
   disposeAll() {
+    if (this.disposed) return;
+    this.disposed = true;
     if (this.pauseTimer) {
       clearInterval(this.pauseTimer);
       this.pauseTimer = null;
@@ -1280,5 +791,4 @@ process.on("exit", () => {
 log(`server starting (node ${process.version}, runner ${RUNNER_PATH})`);
 debugLog(`server starting pid ${process.pid} (node ${process.version}, runner ${RUNNER_PATH})`);
 
-// Expose for in-process tests.
-module.exports = { EasyLogServer, LspConnection, buildDiagnostics, mergeConfig, DEFAULT_CONFIG };
+module.exports = { EasyLogServer, LspConnection, DEFAULT_CONFIG, mergeConfig, buildDiagnostics };

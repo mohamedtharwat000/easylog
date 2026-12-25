@@ -12,6 +12,7 @@ const {
   formatConsoleArgs,
   formatDuration,
   formatValue,
+  logPrefix,
   singleLine,
 } = require("./format");
 
@@ -30,6 +31,7 @@ const FLUSH_INTERVAL_MS = 25;
 const MAX_EVENTS_PER_LINE = 40;
 const MAX_EVENTS_PER_RUN = 5000;
 const MAX_PREVIEW_LENGTH = 240;
+const MAX_EVENT_TEXT_LENGTH = 20000;
 
 let activeRun = null;
 const moduleTransformCache = new Map();
@@ -195,7 +197,7 @@ function queueEvent(run, event) {
     line,
     column,
     preview: capPreview(event.preview || ""),
-    text: capText(event.text || "", 6000),
+    text: capText(event.text || "", MAX_EVENT_TEXT_LENGTH),
   };
   run.pendingEvents.push(normalized);
   scheduleFlush(run);
@@ -251,15 +253,6 @@ function reportError(run, error) {
   });
 }
 
-function prefixForMethod(method, kind) {
-  if (kind !== "log") return "";
-  if (method === "warn") return "[warn] ";
-  if (method === "error") return "[error] ";
-  if (method === "assert") return "[assert] ";
-  if (method === "trace") return "[trace] ";
-  return "";
-}
-
 function emitLog(run, method, line, column, args, options = {}) {
   if (!run || run.cancelled || run.finished) return;
   // Output emitted while evaluating an imported module (e.g. its top-level
@@ -286,7 +279,7 @@ function emitLog(run, method, line, column, args, options = {}) {
     display = raw ? `${raw}\n${stack.slice(header.length).trimStart()}` : stack;
   }
 
-  const prefix = prefixForMethod(method, "log");
+  const prefix = logPrefix(method);
   queueEvent(run, {
     kind: "log",
     line,
@@ -319,27 +312,12 @@ function createConsole(run) {
   const timeLabels = new Map();
   const counts = new Map();
 
-  for (const method of ["log", "info", "warn", "error", "debug"]) {
+  for (const method of ["log", "info", "warn", "error", "debug", "dir", "table", "trace"]) {
     consoleObject[method] = (...args) => {
       const location = callsiteLocation(run);
       emitLog(run, method, location.line, location.column, args);
     };
   }
-
-  consoleObject.dir = (value) => {
-    const location = callsiteLocation(run);
-    emitLog(run, "dir", location.line, location.column, [value]);
-  };
-
-  consoleObject.table = (...args) => {
-    const location = callsiteLocation(run);
-    emitLog(run, "table", location.line, location.column, args);
-  };
-
-  consoleObject.trace = (...args) => {
-    const location = callsiteLocation(run);
-    emitLog(run, "trace", location.line, location.column, args);
-  };
 
   consoleObject.assert = (condition, ...args) => {
     if (condition) return;
@@ -402,10 +380,10 @@ function createConsole(run) {
     counts.delete(String(label));
   };
 
-  // Less common console methods are accepted as no-ops so scratchpads that
-  // reference them do not crash.
+  // Less common console methods are no-ops so scratchpads that reference
+  // them do not crash.
   for (const method of ["group", "groupCollapsed", "groupEnd", "clear", "profile", "profileEnd", "timeStamp"]) {
-    if (!(method in consoleObject)) consoleObject[method] = () => {};
+    consoleObject[method] = () => {};
   }
 
   return consoleObject;
@@ -484,6 +462,11 @@ function removeTimer(run, handle, clearNative = true) {
   return true;
 }
 
+function timerDelay(delay) {
+  const ms = Math.trunc(Number(delay));
+  return Number.isFinite(ms) ? Math.min(2147483647, Math.max(0, ms)) : 0;
+}
+
 function makeTimer(run, kind) {
   return function easylogTimer(callback, delay, ...args) {
     if (typeof callback !== "function") {
@@ -494,13 +477,7 @@ function makeTimer(run, kind) {
       return kind === "immediate" ? nativeSetImmediate(() => {}) : nativeSetTimeout(() => {}, 0);
     }
 
-    const numericDelay = Number(delay);
-    const wait =
-      kind === "immediate"
-        ? undefined
-        : Number.isFinite(numericDelay)
-          ? Math.min(2147483647, Math.max(0, Math.trunc(numericDelay)))
-          : 0;
+    const wait = kind === "immediate" ? undefined : timerDelay(delay);
 
     const entry = { kind, interval: kind === "interval" ? wait : undefined };
     let handle;
@@ -1065,7 +1042,6 @@ function startRun(message) {
     cancelled: false,
     finished: false,
     topLevelDone: false,
-    events: [],
     pendingEvents: [],
     timers: new Map(),
     fetches: new Set(),

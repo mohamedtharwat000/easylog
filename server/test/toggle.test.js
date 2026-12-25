@@ -75,11 +75,57 @@ test("easylog-toggle works for a file not yet saved to disk", (t) => {
   assert.ok(fs.existsSync(marker(pauseDir, canonical)));
 });
 
-test("easylog-toggle rejects a missing file argument", (t) => {
+test("easylog-toggle --global toggles the global disable marker", (t) => {
+  const { root, pauseDir } = setup(t);
+  const disabled = path.join(root, "disabled");
+
+  const off = runToggle(pauseDir, ["--global"]);
+  assert.equal(off.status, 0, off.stderr);
+  assert.match(off.stdout, /disabled globally/i);
+  assert.ok(fs.existsSync(disabled));
+
+  const on = runToggle(pauseDir, ["--global"]);
+  assert.equal(on.status, 0, on.stderr);
+  assert.match(on.stdout, /enabled globally/i);
+  assert.ok(!fs.existsSync(disabled));
+});
+
+test("easylog-toggle --resume-all clears per-file pauses and the global marker", (t) => {
+  const { root, project, pauseDir } = setup(t);
+  const file = path.join(project, "demo.js");
+  fs.writeFileSync(file, "console.log(1);\n", "utf8");
+  runToggle(pauseDir, [file]);
+  runToggle(pauseDir, ["--global"]);
+  assert.ok(fs.existsSync(path.join(root, "disabled")));
+
+  const all = runToggle(pauseDir, ["--resume-all"]);
+  assert.equal(all.status, 0, all.stderr);
+  assert.match(all.stdout, /all files/i);
+  assert.ok(!fs.existsSync(path.join(root, "disabled")));
+  assert.deepEqual(
+    fs.existsSync(pauseDir) ? fs.readdirSync(pauseDir) : [],
+    [],
+  );
+});
+
+test("easylog-toggle respects EASYLOG_DISABLED_FILE", (t) => {
+  const { root, pauseDir } = setup(t);
+  const custom = path.join(root, "custom-off");
+  const env = { ...process.env, EASYLOG_PAUSE_DIR: pauseDir, EASYLOG_DISABLED_FILE: custom };
+  const off = spawnSync("/bin/sh", [SCRIPT, "--global"], { env, encoding: "utf8" });
+  assert.equal(off.status, 0, off.stderr);
+  assert.ok(fs.existsSync(custom));
+});
+
+test("easylog-toggle rejects missing or extra arguments", (t) => {
   const { pauseDir } = setup(t);
-  const result = runToggle(pauseDir, []);
-  assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /usage/);
+  const missing = runToggle(pauseDir, []);
+  assert.notEqual(missing.status, 0);
+  assert.match(missing.stderr, /usage/);
+
+  const extra = runToggle(pauseDir, ["--global", "extra"]);
+  assert.notEqual(extra.status, 0);
+  assert.match(extra.stderr, /usage/);
 });
 
 test("easylog-toggle script is executable", () => {

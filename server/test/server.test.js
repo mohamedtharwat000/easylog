@@ -38,13 +38,21 @@ function lineLength(text, line) {
 const TOGGLE_SCRIPT = path.join(__dirname, "..", "..", "bin", "easylog-toggle");
 
 function makePauseDir(t) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "easylog-pause-"));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  return dir;
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "easylog-pause-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  // Sibling `disabled` marker lives next to the paused directory.
+  return path.join(root, "paused");
 }
 
 function togglePause(pauseDir, filePath) {
   return execFileSync("/bin/sh", [TOGGLE_SCRIPT, filePath], {
+    env: { ...process.env, EASYLOG_PAUSE_DIR: pauseDir },
+    encoding: "utf8",
+  });
+}
+
+function toggleGlobal(pauseDir, ...args) {
+  return execFileSync("/bin/sh", [TOGGLE_SCRIPT, ...args], {
     env: { ...process.env, EASYLOG_PAUSE_DIR: pauseDir },
     encoding: "utf8",
   });
@@ -115,18 +123,20 @@ test("shows values and console output as inline hint diagnostics", async (t) => 
     assert.equal(diag.range.start.character, diag.range.end.character, "hint range is zero-width");
   }
 
-  // Multi-event lines keep a machine-readable detail block for Problems/hover.
+  // The diagnostic message is MarkdownContent: inline shows the first line,
+  // while the hover dialog renders the full detail block.
   const grouped = findDiagnostic(snapshot, 4);
+  assert.equal(grouped.rawMessage.kind, "markdown");
   const detailLines = grouped.message.split("\n");
   assert.equal(detailLines[0], "total = 12  │  12");
   assert.ok(detailLines.includes("total = 12"));
-  assert.ok(detailLines.includes("[log] 12"));
+  assert.ok(detailLines.includes("12"));
 
   const hover = await client.hover(uri, 4, 3);
   assert.ok(hover, "hover returns content for a line with output");
   assert.equal(hover.contents.kind, "markdown");
-  assert.match(hover.contents.value, /total = 12/);
-  assert.match(hover.contents.value, /\[log\] 12/);
+  assert.match(hover.contents.value, /EasyLog/);
+  assert.match(hover.contents.value, /total = 12\n12/);
   assert.equal(hover.range.start.line, 4);
   assert.equal(hover.range.start.character, 0);
   assert.equal(hover.range.end.character, lineLength(source, 4));
@@ -228,8 +238,46 @@ test("caps inline items and numbers overflow on busy lines", async (t) => {
   );
   assert.deepEqual(
     line1.message.split("\n").slice(1),
-    ["[log] one", "[log] two", "[log] three"],
+    ["", "```text", "one", "two", "three", "```"],
   );
+});
+
+test("hover dialog shows the full expanded output as Markdown", async (t) => {
+  const { client, project } = await withClient(t, { initializationOptions: { debounceMs: 30 } });
+  const longText = "x".repeat(300);
+  const file = path.join(project, "dialog.js");
+  const source = [
+    'console.log("first line\\nsecond line");',
+    `console.log(${JSON.stringify(longText)});`,
+    'for (let n = 1; n <= 7; n += 1) console.log("n", n);',
+  ].join("\n");
+  const uri = client.didOpen(file, source);
+
+  const snapshot = await client.waitForDiagnostics(uri, (diags) => diags.length === 3);
+
+  // Inline preview stays one collapsed line; the dialog has every line.
+  const multiline = findDiagnostic(snapshot, 0);
+  assert.equal(preview(multiline), "first line ⏎ second line");
+  assert.equal(multiline.rawMessage.kind, "markdown");
+  assert.match(multiline.message, /```text\nfirst line\nsecond line\n```/);
+  const multilineHover = await client.hover(uri, 0);
+  assert.match(multilineHover.contents.value, /```text\nfirst line\nsecond line\n```/);
+
+  // Long output is truncated inline but complete in the dialog and hover.
+  const long = findDiagnostic(snapshot, 1);
+  assert.ok(preview(long).endsWith("…"));
+  assert.ok(long.message.includes(longText));
+  const longHover = await client.hover(uri, 1);
+  assert.ok(longHover.contents.value.includes(longText));
+
+  // Even when the inline preview caps at 5 items, the dialog lists all of them.
+  const capped = findDiagnostic(snapshot, 2);
+  assert.match(preview(capped), /… \(\+2 more\)/);
+  assert.ok(capped.message.includes("n 6"));
+  assert.ok(capped.message.includes("n 7"));
+  const cappedHover = await client.hover(uri, 2);
+  assert.ok(cappedHover.contents.value.includes("n 6"));
+  assert.ok(cappedHover.contents.value.includes("n 7"));
 });
 
 test("dedupes identical inline output on the same line", async (t) => {
@@ -759,6 +807,64 @@ test("pausing cancels pending async output", async (t) => {
     .flatMap((snapshot) => snapshot.diagnostics)
     .filter((diag) => preview(diag).includes("late timer"));
   assert.deepEqual(late, []);
+});
+
+test("global toggle disables every open file and resumes them together", async (t) => {
+  const pauseDir = makePauseDir(t);
+  const { client, project } = await withClient(t, {
+    initializationOptions: { debounceMs: 20 },
+    env: { EASYLOG_PAUSE_DIR: pauseDir, EASYLOG_PAUSE_POLL_MS: "20" },
+  });
+  const fileA = path.join(project, "a.js");
+  const fileB = path.join(project, "b.js");
+  const uriA = client.didOpen(fileA, "const alpha = 1;\nconsole.log('a', alpha);\n");
+  const uriB = client.didOpen(fileB, "const beta = 2;\nconsole.log('b', beta);\n");
+
+  const firstA = await client.waitForDiagnostics(uriA, (diags) =>
+    diags.some((diag) => preview(diag) === "alpha = 1") &&
+    diags.some((diag) => preview(diag) === "a 1"),
+  );
+  const firstB = await client.waitForDiagnostics(uriB, (diags) =>
+    diags.some((diag) => preview(diag) === "beta = 2"),
+  );
+  assert.equal(childPids(client.server.pid).length, 2);
+
+  toggleGlobal(pauseDir, "--global");
+  const stoppedA = await client.waitForDiagnostics(uriA, (diags) => diags.length === 0, {
+    afterSeq: firstA.seq,
+  });
+  const stoppedB = await client.waitForDiagnostics(uriB, (diags) => diags.length === 0, {
+    afterSeq: firstB.seq,
+  });
+  assert.equal(childPids(client.server.pid).length, 0, "all runners stop when disabled");
+  assert.equal(await client.hover(uriA, 0), null);
+
+  // Edits while globally disabled are silent and do not start a runner.
+  client.didChange(uriA, "console.log('edited while disabled');\n", 2);
+  await sleep(150);
+  assert.equal(client.diagnostics.get(uriA).diagnostics.length, 0);
+  assert.equal(childPids(client.server.pid).length, 0);
+
+  // A file paused on its own stays paused after the global switch returns.
+  togglePause(pauseDir, fileB);
+  toggleGlobal(pauseDir, "--global");
+  const resumedA = await client.waitForDiagnostics(
+    uriA,
+    (diags) => diags.some((diag) => preview(diag) === "edited while disabled"),
+    { afterSeq: stoppedA.seq },
+  );
+  await sleep(150);
+  assert.equal(client.diagnostics.get(uriB).diagnostics.length, 0);
+  assert.equal(childPids(client.server.pid).length, 1);
+
+  togglePause(pauseDir, fileB);
+  const resumedB = await client.waitForDiagnostics(
+    uriB,
+    (diags) => diags.some((diag) => preview(diag) === "b 2"),
+    { afterSeq: stoppedB.seq },
+  );
+  assert.ok(resumedA.diagnostics.length === 1);
+  assert.equal(resumedB.diagnostics.length, 2);
 });
 
 test("skips .d.ts declaration files", async (t) => {

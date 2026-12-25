@@ -12,20 +12,11 @@ const INSPECT_OPTIONS = {
   sorted: false,
 };
 
-const FORMAT_OPTIONS = {
-  colors: false,
-  depth: 5,
-  compact: true,
-  breakLength: Infinity,
-  maxArrayLength: 60,
-  maxStringLength: 500,
-};
-
 /** Format console.log-style arguments much like Node's console does. */
 function formatConsoleArgs(args) {
   if (args.length === 0) return "";
   try {
-    return util.formatWithOptions(FORMAT_OPTIONS, ...args);
+    return util.formatWithOptions(INSPECT_OPTIONS, ...args);
   } catch (error) {
     return args.map((value) => safeInspect(value)).join(" ");
   }
@@ -38,7 +29,14 @@ function formatValue(value) {
 
 function safeInspect(value) {
   try {
-    if (value && typeof value === "object" && value.constructor && value.constructor.name === "Timeout" && "_idleTimeout" in value) {
+    // Timers return opaque handles; show them compactly instead of internals.
+    if (
+      value &&
+      typeof value === "object" &&
+      value.constructor &&
+      value.constructor.name === "Timeout" &&
+      "_idleTimeout" in value
+    ) {
       return `Timeout(${value._idleTimeout}ms)`;
     }
     return util.inspect(value, INSPECT_OPTIONS);
@@ -64,6 +62,15 @@ function capText(text, maxLength = 6000) {
   return text.slice(0, Math.max(0, maxLength - 1)) + "…";
 }
 
+/** Prefix used for non-default console methods in full output. */
+function logPrefix(method) {
+  if (method === "warn") return "[warn] ";
+  if (method === "error") return "[error] ";
+  if (method === "assert") return "[assert] ";
+  if (method === "trace") return "[trace] ";
+  return "";
+}
+
 function formatDuration(ms) {
   if (ms >= 1000) {
     const seconds = ms / 1000;
@@ -77,5 +84,6 @@ module.exports = {
   formatConsoleArgs,
   formatDuration,
   formatValue,
+  logPrefix,
   singleLine,
 };

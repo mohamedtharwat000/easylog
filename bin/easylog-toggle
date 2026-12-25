@@ -1,20 +1,43 @@
 #!/bin/sh
-# Toggle live evaluation (EasyLog) for a single file.
+# Enable or disable EasyLog live evaluation.
 #
-# Usage: easylog-toggle <absolute-file-path>
+# Usage:
+#   easylog-toggle <file>     toggle one file (pauses/resumes it)
+#   easylog-toggle --global   enable/disable EasyLog for all files
+#   easylog-toggle --resume-all
+#                             clear every per-file pause and the global switch
 #
-# A marker file in the pause directory tells the EasyLog language server to stop
-# evaluating that file and clear its inline output. Running the script again
-# removes the marker and the server immediately re-runs the file. Markers
-# persist across Zed restarts until removed.
+# The language server watches small marker files, so paused files and the
+# global switch stay in effect across Zed restarts.
 set -eu
 
-if [ "$#" -ne 1 ] || [ -z "$1" ]; then
-  echo "usage: easylog-toggle <absolute-file-path>" >&2
+pause_dir="${EASYLOG_PAUSE_DIR:-$HOME/.easylog/paused}"
+disabled_file="${EASYLOG_DISABLED_FILE:-$(dirname "$pause_dir")/disabled}"
+
+if [ "$#" -ne 1 ]; then
+  echo "usage: easylog-toggle <file> | --global | --resume-all" >&2
   exit 2
 fi
 
-pause_dir="${EASYLOG_PAUSE_DIR:-$HOME/.easylog/paused}"
+if [ "$1" = "--global" ]; then
+  mkdir -p "$(dirname "$disabled_file")"
+  if [ -e "$disabled_file" ]; then
+    rm -f "$disabled_file"
+    echo "EasyLog enabled globally"
+  else
+    : > "$disabled_file"
+    echo "EasyLog disabled globally"
+  fi
+  exit 0
+fi
+
+if [ "$1" = "--resume-all" ]; then
+  rm -rf "$pause_dir"
+  rm -f "$disabled_file"
+  echo "EasyLog enabled for all files"
+  exit 0
+fi
+
 file="$1"
 
 # The server hashes the same canonical form: real path of the parent folder
