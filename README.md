@@ -15,7 +15,7 @@ A live JavaScript / TypeScript scratchpad for [Zed](https://zed.dev) and [VS Cod
 - **Local imports work** — relative `import`/`require` of `.ts`, `.tsx`, `.js`, `.jsx`, `.json`, and packages from `node_modules` are resolved from the file's location.
 - **Async output** — `setTimeout`, `setInterval`, promises, `fetch`, and top-level `await` are tracked while the run is active.
 - **Errors where they happen** — syntax errors show a code frame; runtime errors are placed on the line that threw (red error diagnostic).
-- **Readable log dialog** — inline previews stay compact; hover the inline log in Zed or the source line in VS Code for one rendered Markdown popup with the complete, expanded multi-line output and a copy action. Long output scrolls.
+- **Readable log dialog** — inline previews stay compact; hover the inline log in Zed or the source line in VS Code for one rendered Markdown popup with the complete, pretty-printed, syntax-highlighted multi-line output and a copy action. Long arrays and JSON scroll inside the dialog instead of collapsing to `… more items`.
 - **Enable / disable globally or per file** — turn EasyLog off for everything with one command, or pause just the current file. Disabled files show no inline output and run no code.
 
 Example output on a TypeScript file (default console-only mode):
@@ -338,7 +338,7 @@ Output from module top-level evaluation is suppressed so importing a module does
 ## Limitations
 
 - This is a focused live-console scratchpad, not a full Quokka/Wallaby replacement: no coverage gutter, no inline timing/profiling, no debugger integration, no npm auto-install.
-- Inline output is derived from diagnostics, so only the first line of a message is shown inline. In Zed, hover the inline log; in VS Code, hover the source line (or open the Problems panel) for the expanded Markdown dialog with the full output. In VS Code, the copy link is in the hover popup; in Zed, use **Copy Diagnostic** in the diagnostic popup. Very long values are still capped (inspect depth 5, strings/arrays capped, 240-char inline preview; dialogs keep up to 20,000 characters per event and 60,000 per line).
+- Inline output is derived from diagnostics, so only the first line of a message is shown inline. In Zed, hover the inline log; in VS Code, hover the source line (or open the Problems panel) for the expanded Markdown dialog with the full output. In VS Code, the copy link is in the hover popup; in Zed, use **Copy Diagnostic** in the diagnostic popup. The inline preview is collapsed and capped at 240 characters (inspect depth 5, strings/arrays capped). The dialog pretty-prints the full value instead: JSON data is highlighted as `json`, other JavaScript values as `js`, with indented multi-line output and no item/string cutoff, up to 50,000 characters per event and 60,000 per line; anything beyond that is truncated with a notice. A single string argument that parses as JSON is beautified automatically.
 - VS Code does not currently dispatch hover events to virtual text drawn after a line, so hover the source line itself (not the inline preview) to open the full dialog there.
 - To keep the editor responsive, a run records at most 40 events per line and 5000 events overall; output beyond that is suppressed with a notice.
 - Async output is collected only until the run settles, capped by `timeoutMs` (default 5 s). Timers or requests still pending after that are cancelled.

@@ -252,6 +252,91 @@ test("diagnostic dialog shows the full expanded output as Markdown", async (t) =
   assert.ok(capped.message.includes("n 7"));
 });
 
+test("dialog shows complete, pretty-printed arrays and JSON", async (t) => {
+  const { client, project } = await withClient(t, {
+    useServerDefaults: true,
+    initializationOptions: { debounceMs: 30 },
+  });
+  const file = path.join(project, "pretty.js");
+  const source = [
+    "const numbers = Array.from({ length: 120 }, (_, i) => i + 1);",
+    "console.log(numbers);",
+    'console.log(JSON.stringify({ user: { name: "Ada", roles: ["admin", "editor"] }, entries: Array.from({ length: 80 }, (_, i) => ({ id: i, ok: true })) }));',
+    'console.log("label", { a: 1, b: [1, 2, 3] });',
+  ].join("\n");
+  const uri = client.didOpen(file, source);
+
+  const snapshot = await client.waitForDiagnostics(uri, (diags) => diags.length === 3);
+
+  // Compact inline preview stays capped, but the dialog has every array item.
+  const arrayDiag = findDiagnostic(snapshot, 1);
+  assert.ok(preview(arrayDiag).length < 250);
+  assert.match(arrayDiag.message, /```json\n\[\n  1,\n  2,\n/);
+  assert.ok(arrayDiag.message.includes("\n  119,\n  120\n]"));
+  assert.ok(!arrayDiag.message.includes("more items"));
+
+  // JSON.stringify output is detected and beautified with every entry kept.
+  const jsonDiag = findDiagnostic(snapshot, 2);
+  assert.match(jsonDiag.message, /```json\n\{\n  "user": \{\n    "name": "Ada",/);
+  assert.ok(jsonDiag.message.includes('"entries": ['));
+  assert.ok(jsonDiag.message.includes('"id": 79,'));
+  assert.ok(jsonDiag.message.includes('"ok": true'));
+  assert.ok(!jsonDiag.message.includes('\\"user\\"'));
+
+  // Mixed console arguments use the JS highlighter and expand objects too.
+  const mixedDiag = findDiagnostic(snapshot, 3);
+  assert.match(mixedDiag.message, /```js\nlabel \{\n  a: 1,\n  b: \[\n    1,\n    2,\n    3\n  \]\n\}/);
+});
+
+test("dialog falls back to JS inspection for non-JSON values and caps huge text", async (t) => {
+  const { client, project } = await withClient(t, {
+    initializationOptions: { debounceMs: 30, showValues: false },
+  });
+  const file = path.join(project, "exotic.js");
+  const huge = "x".repeat(60000);
+  const source = [
+    'const cyclic = { name: "loop" }; cyclic.self = cyclic;',
+    "console.log(cyclic);",
+    'console.log({ when: new Date(0), map: new Map([["a", 1]]), big: 10n });',
+    `console.log(${JSON.stringify(huge)});`,
+  ].join("\n");
+  const uri = client.didOpen(file, source);
+
+  const snapshot = await client.waitForDiagnostics(uri, (diags) => diags.length === 3);
+
+  const cyclic = findDiagnostic(snapshot, 1);
+  assert.match(
+    cyclic.message,
+    /```js\n<ref \*1> \{\n  name: 'loop',\n  self: \[Circular \*1\]\n\}/,
+  );
+
+  const exotic = findDiagnostic(snapshot, 2);
+  assert.match(exotic.message, /```js\n\{\n  when: 1970-01-01T00:00:00\.000Z,/);
+  assert.ok(exotic.message.includes("Map(1)"));
+  assert.ok(exotic.message.includes("10n"));
+
+  // Extremely long output is bounded in the event/dialog with a clear notice.
+  const capped = findDiagnostic(snapshot, 3);
+  assert.ok(preview(capped).endsWith("…"));
+  assert.ok(capped.message.includes("\n… output truncated\n```"));
+  assert.ok(capped.message.length < 51000);
+});
+
+test("value probe dialogs expand big values instead of using the preview", async (t) => {
+  const { client, project } = await withClient(t, {
+    initializationOptions: { debounceMs: 30 },
+  });
+  const file = path.join(project, "probe-dialog.js");
+  const uri = client.didOpen(file, "const big = Array.from({ length: 90 }, (_, i) => i + 1);\n");
+
+  const snapshot = await client.waitForDiagnostics(uri, (diags) => diags.length === 1);
+  const diag = findDiagnostic(snapshot, 0);
+  assert.ok(preview(diag).endsWith("…"));
+  assert.match(diag.message, /```json\nbig = \[\n  1,\n  2,\n/);
+  assert.ok(diag.message.includes("\n  89,\n  90\n]"));
+  assert.ok(!diag.message.includes("more items"));
+});
+
 test("dedupes identical inline output on the same line", async (t) => {
   const { client, project } = await withClient(t, { initializationOptions: { debounceMs: 30 } });
   const file = path.join(project, "dedupe.js");

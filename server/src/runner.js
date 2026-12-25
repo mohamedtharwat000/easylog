@@ -10,8 +10,10 @@ const { EasyLogSyntaxError, transformMain, transformModule } = require("./instru
 const {
   capText,
   formatConsoleArgs,
+  formatConsoleArgsExpanded,
   formatDuration,
   formatValue,
+  formatValueExpanded,
   logPrefix,
   singleLine,
 } = require("./format");
@@ -31,7 +33,8 @@ const FLUSH_INTERVAL_MS = 25;
 const MAX_EVENTS_PER_LINE = 40;
 const MAX_EVENTS_PER_RUN = 5000;
 const MAX_PREVIEW_LENGTH = 240;
-const MAX_EVENT_TEXT_LENGTH = 20000;
+const MAX_EVENT_TEXT_LENGTH = 50000;
+const TRUNCATED_TEXT_SUFFIX = "\n… output truncated";
 
 let activeRun = null;
 const moduleTransformCache = new Map();
@@ -197,7 +200,7 @@ function queueEvent(run, event) {
     line,
     column,
     preview: capPreview(event.preview || ""),
-    text: capText(event.text || "", MAX_EVENT_TEXT_LENGTH),
+    text: capText(event.text || "", MAX_EVENT_TEXT_LENGTH, TRUNCATED_TEXT_SUFFIX),
   };
   run.pendingEvents.push(normalized);
   scheduleFlush(run);
@@ -260,23 +263,32 @@ function emitLog(run, method, line, column, args, options = {}) {
   if (run.moduleDepth > 0) return;
 
   let raw;
+  let expanded;
   try {
     if (options.formattedText !== undefined) {
       raw = options.formattedText;
+      expanded = { text: raw, language: "text" };
     } else if (method === "dir") {
       raw = args.length > 0 ? formatValue(args[0]) : "undefined";
+      expanded = args.length > 0 ? formatValueExpanded(args[0]) : { text: "undefined", language: "text" };
     } else {
       raw = formatConsoleArgs(args);
+      expanded = formatConsoleArgsExpanded(args);
     }
   } catch (error) {
     raw = `[Could not format output: ${error && error.message ? error.message : String(error)}]`;
+    expanded = { text: raw, language: "text" };
   }
 
   let display = raw === "" ? "(empty log)" : raw;
+  let detail = expanded.text === "" ? display : expanded.text;
+  let detailLanguage = expanded.language;
   if (method === "trace") {
     const stack = cleanStack(run, new Error().stack || `Trace: ${display}`);
     const header = stack.split("\n")[0];
     display = raw ? `${raw}\n${stack.slice(header.length).trimStart()}` : stack;
+    detail = display;
+    detailLanguage = "text";
   }
 
   const prefix = logPrefix(method);
@@ -286,7 +298,8 @@ function emitLog(run, method, line, column, args, options = {}) {
     column,
     method,
     preview: prefix + display,
-    text: display,
+    text: detail,
+    textLanguage: detailLanguage,
   });
 }
 
@@ -296,6 +309,7 @@ function emitValue(run, line, column, name, value) {
   if (!name && value === undefined) return;
 
   const formatted = formatValue(value);
+  const expanded = formatValueExpanded(value);
   const preview = name ? `${name} = ${formatted}` : formatted;
   queueEvent(run, {
     kind: "value",
@@ -303,7 +317,8 @@ function emitValue(run, line, column, name, value) {
     column,
     name,
     preview,
-    text: formatted,
+    text: expanded.text,
+    textLanguage: expanded.language,
   });
 }
 

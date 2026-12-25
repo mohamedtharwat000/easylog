@@ -19,11 +19,31 @@ function normalizeText(value) {
 }
 
 /** Full, multi-line text for the diagnostic dialog. */
-function formatEventFull(event) {
-  if (event.kind === "value") return sanitizePreview(event.preview) || "(undefined)";
+function formatEventDetail(event) {
+  if (event.kind === "value") {
+    const expanded = normalizeText(event.text ?? event.preview) || "(undefined)";
+    return event.name ? `${event.name} = ${expanded}` : expanded;
+  }
   if (event.kind === "log") return logPrefix(event.method) + normalizeText(event.text ?? event.preview);
   if (event.kind === "info") return `[EasyLog] ${normalizeText(event.text ?? event.preview)}`;
   return normalizeText(event.text ?? event.preview);
+}
+
+function eventLanguage(event) {
+  if (event.kind === "log" || event.kind === "value") {
+    if (event.textLanguage === "json" || event.textLanguage === "js") return event.textLanguage;
+  }
+  return "text";
+}
+
+/** Pick one fence language for all events shown on a line. */
+function combinedLanguage(parts) {
+  let language = "text";
+  for (const part of parts) {
+    if (part.language === "js") return "js";
+    if (part.language === "json") language = "json";
+  }
+  return language;
 }
 
 function clampPosition(lines, line, character) {
@@ -81,10 +101,21 @@ function buildLine(doc, lineNumber, events) {
   const previewLine = previewParts.join("  │  ");
 
   // The dialog always has every event in full, even when the preview is capped.
-  const detailLines = errors.map((error) => normalizeText(error.text || error.preview || "Error"));
-  for (const item of items) detailLines.push(formatEventFull(item.event));
-  const detail = capText(detailLines.filter(Boolean).join("\n").trimEnd(), MAX_DETAIL_LENGTH);
-  const message = diagnosticMessage(previewLine, detail);
+  const detailParts = errors.map((error) => ({
+    text: normalizeText(error.text || error.preview || "Error"),
+    language: "text",
+  }));
+  for (const item of items) {
+    detailParts.push({ text: formatEventDetail(item.event), language: eventLanguage(item.event) });
+  }
+  const nonEmptyParts = detailParts.filter((part) => part.text);
+  const language = combinedLanguage(nonEmptyParts);
+  const detail = capText(
+    nonEmptyParts.map((part) => part.text).join("\n").trimEnd(),
+    MAX_DETAIL_LENGTH,
+    "\n… more output truncated",
+  );
+  const message = diagnosticMessage(previewLine, detail, language);
 
   const diagnostics = [
     errors.length > 0

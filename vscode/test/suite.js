@@ -60,7 +60,7 @@ async function testLiveOutputHoverAndCopy() {
     (diagnostics) => diagnostics.length === 2,
     "two console-only diagnostics",
   );
-  assert.equal(first[0].message, "doubled: [ 2, 4, 6 ]");
+  assert.equal(first[0].message, "doubled: [\n  2,\n  4,\n  6\n]");
   assert.equal(first[1].message, "multi\nline");
   for (const [index, diagnostic] of first.entries()) {
     assert.equal(diagnostic.severity, vscode.DiagnosticSeverity.Hint);
@@ -72,6 +72,23 @@ async function testLiveOutputHoverAndCopy() {
     assert.equal(diagnostic.range.start.character, lineLength);
     assert.equal(diagnostic.range.end.character, lineLength);
   }
+
+  const structuredHovers = await vscode.commands.executeCommand(
+    "vscode.executeHoverProvider",
+    document.uri,
+    new vscode.Position(1, 0),
+  );
+  const structuredTexts = (structuredHovers || [])
+    .flatMap((hover) => hover.contents)
+    .map((content) => (typeof content === "string" ? content : content.value));
+  assert.ok(
+    structuredTexts.some(
+      (text) =>
+        text.includes("```js\ndoubled: [\n  2,\n  4,\n  6\n]\n```") &&
+        text.includes("[Copy full output](command:easylog.copyOutput?"),
+    ),
+    `expected syntax-highlighted hover dialog, got: ${JSON.stringify(structuredTexts)}`,
+  );
 
   const hovers = await vscode.commands.executeCommand(
     "vscode.executeHoverProvider",
@@ -90,6 +107,9 @@ async function testLiveOutputHoverAndCopy() {
     ),
     `expected rich hover dialog, got: ${JSON.stringify(hoverTexts)}`,
   );
+
+  await vscode.commands.executeCommand("easylog.copyOutput", document.uri.toString(), 1);
+  assert.equal(await vscode.env.clipboard.readText(), "doubled: [\n  2,\n  4,\n  6\n]");
 
   await vscode.commands.executeCommand("easylog.copyOutput", document.uri.toString(), 2);
   assert.equal(await vscode.env.clipboard.readText(), "multi\nline");

@@ -2,7 +2,7 @@
 
 const vscode = require("vscode");
 
-const { hoverMarkdown, parseDiagnosticMessage } = require("../shared/dialog");
+const { hoverMarkdown, mergeLanguage, parseDiagnosticMessage } = require("../shared/dialog");
 
 const COPY_COMMAND = "easylog.copyOutput";
 
@@ -50,7 +50,7 @@ function convertDiagnostics(uriString, rawDiagnostics) {
   for (const raw of rawDiagnostics) {
     if (!raw) continue;
     const range = toRange(document, raw.range);
-    const { preview, detail } = parseDiagnosticMessage(raw.message);
+    const { preview, detail, language } = parseDiagnosticMessage(raw.message);
     const fullText = detail || preview;
     const severity = LSP_SEVERITY[raw.severity] ?? vscode.DiagnosticSeverity.Hint;
 
@@ -64,11 +64,13 @@ function convertDiagnostics(uriString, rawDiagnostics) {
     if (existing) {
       existing.preview += `  │  ${preview}`;
       existing.detail += `\n${fullText}`;
+      existing.language = mergeLanguage(existing.language, language);
       existing.isError = existing.isError || severity === vscode.DiagnosticSeverity.Error;
     } else {
       lines.set(line, {
         preview,
         detail: fullText,
+        language,
         isError: severity === vscode.DiagnosticSeverity.Error,
       });
     }
@@ -145,10 +147,15 @@ class EasyLogView {
 
     const args = encodeURIComponent(JSON.stringify([uriString, line]));
     const markdown = new vscode.MarkdownString(
-      hoverMarkdown(line, entry.detail, {
-        label: "Copy full output",
-        href: `command:${COPY_COMMAND}?${args}`,
-      }),
+      hoverMarkdown(
+        line,
+        entry.detail,
+        {
+          label: "Copy full output",
+          href: `command:${COPY_COMMAND}?${args}`,
+        },
+        entry.language,
+      ),
     );
     markdown.isTrusted = { enabledCommands: [COPY_COMMAND] };
     return new vscode.Hover(markdown);
