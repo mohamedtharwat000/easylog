@@ -49,6 +49,7 @@ class LspClient {
     this.diagnostics = new Map();
     this.history = [];
     this.seq = 0;
+    this.inlayRefreshCount = 0;
     this.buffer = Buffer.alloc(0);
     this.stderr = "";
     this.exited = false;
@@ -89,6 +90,14 @@ class LspClient {
   }
 
   onMessage(message) {
+    // Server-initiated requests (workspace/inlayHint/refresh): acknowledge so
+    // the server stays happy and let tests observe the refresh count.
+    if (message.id !== undefined && message.id !== null && typeof message.method === "string") {
+      if (message.method === "workspace/inlayHint/refresh") this.inlayRefreshCount += 1;
+      this.send({ jsonrpc: "2.0", id: message.id, result: null });
+      return;
+    }
+
     if (message.id !== undefined && message.id !== null && message.method === undefined) {
       const pending = this.pending.get(message.id);
       if (!pending) return;
@@ -197,6 +206,16 @@ class LspClient {
 
   didChangeConfiguration(settings) {
     this.notify("workspace/didChangeConfiguration", { settings });
+  }
+
+  inlayHints(uri, range) {
+    return this.request("textDocument/inlayHint", {
+      textDocument: { uri },
+      range: range || {
+        start: { line: 0, character: 0 },
+        end: { line: 100000, character: 0 },
+      },
+    });
   }
 
   /**

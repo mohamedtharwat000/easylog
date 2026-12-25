@@ -1,6 +1,6 @@
 "use strict";
 
-const { diagnosticMessage } = require("../../shared/dialog");
+const { diagnosticMessage, dialogMarkdown } = require("../../shared/dialog");
 const { capText, logPrefix } = require("./format");
 
 const MAX_INLINE_ITEMS = 5;
@@ -73,7 +73,17 @@ function buildErrorRange(lines, event) {
   };
 }
 
-function buildLine(doc, lineNumber, events) {
+function buildInlayHint(doc, lineNumber, previewLine, detail, language) {
+  return {
+    position: { line: lineNumber, character: doc.lineLength(lineNumber) },
+    label: previewLine,
+    tooltip: { kind: "markdown", value: dialogMarkdown(previewLine, detail, language) },
+    paddingLeft: true,
+    paddingRight: false,
+  };
+}
+
+function buildLine(doc, lineNumber, events, inlineHints) {
   const errors = [];
   const infoEvents = [];
   for (const event of events) {
@@ -117,35 +127,46 @@ function buildLine(doc, lineNumber, events) {
   );
   const message = diagnosticMessage(previewLine, detail, language);
 
-  const diagnostics = [
-    errors.length > 0
-      ? {
-          range: buildErrorRange(doc.lines, errors[0]),
-          severity: 1,
-          source: "EasyLog",
-          code: "easylog-error",
-          message,
-        }
-      : {
-          range: {
-            start: { line: lineNumber, character: doc.lineLength(lineNumber) },
-            end: { line: lineNumber, character: doc.lineLength(lineNumber) },
-          },
-          severity: 4,
-          source: "EasyLog",
-          code: "easylog-value",
-          message,
-        },
-  ];
-  return { diagnostics, detail: detail || previewLine };
+  // Error lines stay diagnostics so they keep their red range and copy
+  // action. Value-only lines become inlay hints for clients that request
+  // them (Zed), because Zed only lets the pointer hover hints, not inline
+  // diagnostic previews.
+  const diagnostics = [];
+  const hints = [];
+  if (errors.length > 0) {
+    diagnostics.push({
+      range: buildErrorRange(doc.lines, errors[0]),
+      severity: 1,
+      source: "EasyLog",
+      code: "easylog-error",
+      message,
+    });
+  } else if (inlineHints) {
+    hints.push(buildInlayHint(doc, lineNumber, previewLine, detail || previewLine, language));
+  } else {
+    diagnostics.push({
+      range: {
+        start: { line: lineNumber, character: doc.lineLength(lineNumber) },
+        end: { line: lineNumber, character: doc.lineLength(lineNumber) },
+      },
+      severity: 4,
+      source: "EasyLog",
+      code: "easylog-value",
+      message,
+    });
+  }
+  return { diagnostics, hints, detail: detail || previewLine };
 }
 
 /**
- * Turn the events collected for one run into inline diagnostics and the
- * per-line full detail used by the diagnostic dialog.
+ * Turn the events collected for one run into inline output and the per-line
+ * full detail used by dialogs. In default mode value output is published as
+ * hint diagnostics (VS Code reads those); in inline-hint mode value output is
+ * published as LSP inlay hints, whose label itself can be hovered.
  */
-function buildDiagnostics(doc, run) {
+function buildDiagnostics(doc, run, inlineHints = false) {
   const diagnostics = [];
+  const hints = [];
   const lineDetails = new Map();
   const lineNumbers = Array.from(run.eventsByLine.keys()).sort((a, b) => a - b);
 
@@ -154,13 +175,14 @@ function buildDiagnostics(doc, run) {
     const events = run.eventsByLine.get(lineNumber);
     if (!events || events.length === 0) continue;
 
-    const built = buildLine(doc, lineNumber, events);
+    const built = buildLine(doc, lineNumber, events, inlineHints);
     if (!built) continue;
     diagnostics.push(...built.diagnostics);
+    hints.push(...built.hints);
     lineDetails.set(lineNumber, built.detail);
   }
 
-  return { diagnostics, lineDetails };
+  return { diagnostics, hints, lineDetails };
 }
 
 module.exports = { buildDiagnostics };

@@ -17,6 +17,7 @@ const { resolveDocumentPath } = require("../../shared/document");
 const {
   PAUSE_POLL_MS,
   ensurePauseDir,
+  fileOverride,
   isGloballyDisabled,
   isPaused,
 } = require("../../shared/pause");
@@ -37,6 +38,9 @@ const DEFAULT_CONFIG = Object.freeze({
   showValues: false,
   maxFileSizeBytes: 512 * 1024,
   maxRunners: 2,
+  // Internal presentation switch: Zed's adapter enables it so value output is
+  // published as hoverable LSP inlay hints. Other clients keep diagnostics.
+  inlineHints: false,
 });
 
 // ---------------------------------------------------------------------------
@@ -144,6 +148,8 @@ function clampNumber(value, fallback, min, max) {
 }
 
 function mergeConfig(current, raw) {
+  const rawInlineHints =
+    raw && typeof raw === "object" && !Array.isArray(raw) ? raw.inlineHints : undefined;
   const source = unwrapSettings(raw);
   const next = { ...current };
   if ("debounceMs" in source) next.debounceMs = clampNumber(source.debounceMs, next.debounceMs, 0, 5000);
@@ -153,6 +159,11 @@ function mergeConfig(current, raw) {
   if ("maxRunners" in source) next.maxRunners = clampNumber(source.maxRunners, next.maxRunners, 1, 16);
   if ("maxFileSizeBytes" in source) {
     next.maxFileSizeBytes = clampNumber(source.maxFileSizeBytes, next.maxFileSizeBytes, 1024, 10 * 1024 * 1024);
+  }
+  if ("inlineHints" in source) {
+    next.inlineHints = source.inlineHints !== false;
+  } else if (rawInlineHints !== undefined) {
+    next.inlineHints = rawInlineHints !== false;
   }
   return next;
 }
@@ -200,6 +211,7 @@ class Document {
     this.timer = null;
     this.run = null;
     this.lineDetails = new Map();
+    this.inlayHints = [];
     this.runner = null;
     this.lastActive = 0;
     this.paused = false;
@@ -252,6 +264,7 @@ class Document {
   dispose() {
     this.stop();
     this.lineDetails.clear();
+    this.inlayHints = [];
   }
 }
 
@@ -292,6 +305,7 @@ class EasyLogServer {
     this.workspaceRoot = process.cwd();
     this.runSeq = 0;
     this.activitySeq = 0;
+    this.refreshSeq = 0;
     this.disposed = false;
     this.globalDisabled = isGloballyDisabled();
 
@@ -321,20 +335,24 @@ class EasyLogServer {
    */
   reconcilePaused(doc) {
     if (!doc || !this.docs.has(doc.uri)) return Boolean(doc && doc.paused);
-    const filePaused = isPaused(doc.filename);
-    const stopped = this.globalDisabled || filePaused;
+    const override = fileOverride(doc.filename);
+    const stopped = isPaused(doc.filename);
     if (stopped === doc.paused) return stopped;
 
     doc.paused = stopped;
     if (stopped) {
       this.stopDoc(doc);
       debugLog(
-        filePaused
-          ? `paused ${path.basename(doc.filename)}`
-          : `globally disabled: stopped ${path.basename(doc.filename)}`,
+        override === "stop"
+          ? `stopped ${path.basename(doc.filename)} (file override)`
+          : `stopped ${path.basename(doc.filename)} (global switch)`,
       );
     } else {
-      debugLog(`resumed ${path.basename(doc.filename)}`);
+      debugLog(
+        override === "start"
+          ? `started ${path.basename(doc.filename)} (file override)`
+          : `started ${path.basename(doc.filename)} (global switch)`,
+      );
       this.scheduleRun(doc, 0);
     }
     return stopped;
@@ -387,7 +405,24 @@ class EasyLogServer {
   clearDiagnostics(doc) {
     if (!doc) return;
     doc.lineDetails = new Map();
+    doc.inlayHints = [];
     this.publishDiagnostics(doc, [], doc.version);
+    this.requestInlayHintRefresh();
+  }
+
+  /**
+   * Ask a client that asked for inlay hints to re-query this server. Zed
+   * handles `workspace/inlayHint/refresh` by invalidating its cached hints.
+   */
+  requestInlayHintRefresh() {
+    if (!this.config.inlineHints) return;
+    this.refreshSeq += 1;
+    this.conn.send({
+      jsonrpc: "2.0",
+      id: `easylog-inlay-refresh-${this.refreshSeq}`,
+      method: "workspace/inlayHint/refresh",
+      params: null,
+    });
   }
 
   scheduleRun(doc, delay) {
@@ -460,9 +495,11 @@ class EasyLogServer {
     };
     doc.run = run;
     doc.lineDetails = new Map();
+    doc.inlayHints = [];
 
     // Replace any values from the previous text while the new run computes.
     this.publishDiagnostics(doc, [], run.version);
+    this.requestInlayHintRefresh();
 
     debugLog(`run start ${path.basename(doc.filename)} v${run.version} (run ${run.id})`);
     doc.runner.startRun(run, {
@@ -496,9 +533,11 @@ class EasyLogServer {
   republish(run) {
     const doc = run.doc;
     if (!doc || !this.docs.has(doc.uri) || run.stale) return;
-    const { diagnostics, lineDetails } = buildDiagnostics(doc, run);
+    const { diagnostics, hints, lineDetails } = buildDiagnostics(doc, run, this.config.inlineHints);
     doc.lineDetails = lineDetails;
+    doc.inlayHints = hints;
     this.publishDiagnostics(doc, diagnostics, run.version);
+    this.requestInlayHintRefresh();
   }
 
   appendInfoError(run, preview, text) {
@@ -572,11 +611,32 @@ class EasyLogServer {
     switch (method) {
       case "initialize":
         return this.initialize(params);
+      case "textDocument/inlayHint":
+        return this.inlayHints(params);
       case "shutdown":
         return null;
       default:
         throw Object.assign(new Error(`Method not found: ${method}`), { code: -32601 });
     }
+  }
+
+  inlayHints(params) {
+    if (!this.config.inlineHints) return [];
+    const textDocument = params && params.textDocument;
+    if (!textDocument || typeof textDocument.uri !== "string") return [];
+    const doc = this.docs.get(textDocument.uri);
+    if (!doc) return [];
+
+    const range = params.range;
+    const startLine = Number.isFinite(range && range.start && range.start.line)
+      ? Math.max(0, Math.trunc(range.start.line))
+      : 0;
+    const endLine = Number.isFinite(range && range.end && range.end.line)
+      ? Math.max(0, Math.trunc(range.end.line))
+      : doc.lines.length - 1;
+    return doc.inlayHints.filter(
+      (hint) => hint.position.line >= startLine && hint.position.line <= endLine,
+    );
   }
 
   handleNotification(method, params) {
@@ -609,16 +669,16 @@ class EasyLogServer {
 
     log(`initialized (root ${this.workspaceRoot}, config ${JSON.stringify(this.config)}, runner ${RUNNER_PATH})`);
 
-    return {
-      capabilities: {
-        textDocumentSync: {
-          openClose: true,
-          change: 1, // full document sync
-          save: { includeText: false },
-        },
+    const capabilities = {
+      textDocumentSync: {
+        openClose: true,
+        change: 1, // full document sync
+        save: { includeText: false },
       },
-      serverInfo: { name: SERVER_NAME, version: SERVER_VERSION },
     };
+    if (this.config.inlineHints) capabilities.inlayHintProvider = true;
+
+    return { capabilities, serverInfo: { name: SERVER_NAME, version: SERVER_VERSION } };
   }
 
   didOpen(params) {
@@ -674,6 +734,7 @@ class EasyLogServer {
       version: doc.version,
       diagnostics: [],
     });
+    this.requestInlayHintRefresh();
   }
 
   didChangeConfiguration(params) {

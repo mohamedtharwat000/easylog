@@ -1,66 +1,71 @@
 #!/bin/sh
-# Enable or disable EasyLog live evaluation.
+# Explicitly start or stop EasyLog live evaluation.
 #
 # Usage:
-#   easylog-toggle <file>     toggle one file (pauses/resumes it)
-#   easylog-toggle --global   enable/disable EasyLog for all files
-#   easylog-toggle --resume-all
-#                             clear every per-file pause and the global switch
+#   easylog-toggle start-file <file>   run this file, even if stopped globally
+#   easylog-toggle stop-file <file>    stop this file
+#   easylog-toggle start-global        run everything and clear file overrides
+#   easylog-toggle stop-global         stop everything and clear file overrides
 #
-# The language server watches small marker files, so paused files and the
-# global switch stay in effect across Zed restarts.
+# The language server watches small marker files, so the state persists across
+# editor restarts and is shared between Zed and VS Code.
 set -eu
 
 pause_dir="${EASYLOG_PAUSE_DIR:-$HOME/.easylog/paused}"
 disabled_file="${EASYLOG_DISABLED_FILE:-$(dirname "$pause_dir")/disabled}"
 
-if [ "$#" -ne 1 ]; then
-  echo "usage: easylog-toggle <file> | --global | --resume-all" >&2
+usage() {
+  echo "usage: easylog-toggle start-file <file> | stop-file <file> | start-global | stop-global" >&2
   exit 2
-fi
+}
 
-if [ "$1" = "--global" ]; then
-  mkdir -p "$(dirname "$disabled_file")"
-  if [ -e "$disabled_file" ]; then
-    rm -f "$disabled_file"
-    echo "EasyLog enabled globally"
+file_hash() {
+  file="$1"
+  # The server hashes the same canonical form: real path of the parent folder
+  # plus the file name (resolves e.g. /var -> /private/var on macOS).
+  dir=$(cd "$(dirname "$file")" 2>/dev/null && pwd -P) || dir=$(dirname "$file")
+  canonical="$dir/$(basename "$file")"
+  if command -v shasum >/dev/null 2>&1; then
+    printf '%s' "$canonical" | shasum -a 256 | cut -c1-32
+  elif command -v sha256sum >/dev/null 2>&1; then
+    printf '%s' "$canonical" | sha256sum | cut -c1-32
   else
-    : > "$disabled_file"
-    echo "EasyLog disabled globally"
+    echo "easylog-toggle: need shasum or sha256sum on PATH" >&2
+    exit 1
   fi
-  exit 0
-fi
+}
 
-if [ "$1" = "--resume-all" ]; then
-  rm -rf "$pause_dir"
-  rm -f "$disabled_file"
-  echo "EasyLog enabled for all files"
-  exit 0
-fi
+[ "$#" -ge 1 ] || usage
 
-file="$1"
-
-# The server hashes the same canonical form: real path of the parent folder
-# plus the file name (resolves e.g. /var -> /private/var on macOS).
-dir=$(cd "$(dirname "$file")" 2>/dev/null && pwd -P) || dir=$(dirname "$file")
-canonical="$dir/$(basename "$file")"
-
-if command -v shasum >/dev/null 2>&1; then
-  hash=$(printf '%s' "$canonical" | shasum -a 256 | cut -c1-32)
-elif command -v sha256sum >/dev/null 2>&1; then
-  hash=$(printf '%s' "$canonical" | sha256sum | cut -c1-32)
-else
-  echo "easylog-toggle: need shasum or sha256sum on PATH" >&2
-  exit 1
-fi
-
-mkdir -p "$pause_dir"
-marker="$pause_dir/$hash"
-
-if [ -e "$marker" ]; then
-  rm -f "$marker"
-  echo "EasyLog resumed for $file"
-else
-  printf '%s\n' "$file" > "$marker"
-  echo "EasyLog paused for $file"
-fi
+case "$1" in
+  start-global)
+    [ "$#" -eq 1 ] || usage
+    rm -rf "$pause_dir"
+    rm -f "$disabled_file"
+    echo "EasyLog started globally"
+    ;;
+  stop-global)
+    [ "$#" -eq 1 ] || usage
+    mkdir -p "$(dirname "$disabled_file")"
+    : > "$disabled_file"
+    rm -rf "$pause_dir"
+    echo "EasyLog stopped globally"
+    ;;
+  start-file|stop-file)
+    [ "$#" -eq 2 ] && [ -n "$2" ] || usage
+    file="$2"
+    hash=$(file_hash "$file")
+    mkdir -p "$pause_dir"
+    marker="$pause_dir/$hash"
+    if [ "$1" = "start-file" ]; then
+      printf 'start\n' > "$marker"
+      echo "EasyLog started for $file"
+    else
+      printf 'stop\n' > "$marker"
+      echo "EasyLog stopped for $file"
+    fi
+    ;;
+  *)
+    usage
+    ;;
+esac

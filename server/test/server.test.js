@@ -35,7 +35,7 @@ function lineLength(text, line) {
   return text.split(/\r?\n/)[line].length;
 }
 
-const TOGGLE_SCRIPT = path.join(__dirname, "..", "..", "bin", "easylog-toggle");
+const PAUSE_SCRIPT = path.join(__dirname, "..", "..", "bin", "easylog-toggle");
 
 function makePauseDir(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "easylog-pause-"));
@@ -44,18 +44,27 @@ function makePauseDir(t) {
   return path.join(root, "paused");
 }
 
-function togglePause(pauseDir, filePath) {
-  return execFileSync("/bin/sh", [TOGGLE_SCRIPT, filePath], {
+function pauseCli(pauseDir, ...args) {
+  return execFileSync("/bin/sh", [PAUSE_SCRIPT, ...args], {
     env: { ...process.env, EASYLOG_PAUSE_DIR: pauseDir },
     encoding: "utf8",
   });
 }
 
-function toggleGlobal(pauseDir, ...args) {
-  return execFileSync("/bin/sh", [TOGGLE_SCRIPT, ...args], {
-    env: { ...process.env, EASYLOG_PAUSE_DIR: pauseDir },
-    encoding: "utf8",
-  });
+function startFile(pauseDir, filePath) {
+  return pauseCli(pauseDir, "start-file", filePath);
+}
+
+function stopFile(pauseDir, filePath) {
+  return pauseCli(pauseDir, "stop-file", filePath);
+}
+
+function startGlobal(pauseDir) {
+  return pauseCli(pauseDir, "start-global");
+}
+
+function stopGlobal(pauseDir) {
+  return pauseCli(pauseDir, "stop-global");
 }
 
 function preview(diag) {
@@ -75,8 +84,99 @@ test("initialize advertises full sync and server info", async (t) => {
   const { initResult } = await withClient(t);
   assert.equal(initResult.serverInfo.name, "easylog");
   assert.equal(initResult.capabilities.hoverProvider, undefined);
+  assert.equal(initResult.capabilities.inlayHintProvider, undefined);
   assert.equal(initResult.capabilities.textDocumentSync.openClose, true);
   assert.equal(initResult.capabilities.textDocumentSync.change, 1);
+});
+
+test("inlay-hint presentation exposes value output as hoverable hints with Markdown tooltips", async (t) => {
+  const { client, project, initResult } = await withClient(t, {
+    initializationOptions: { inlineHints: true, debounceMs: 20 },
+  });
+  assert.equal(initResult.capabilities.inlayHintProvider, true);
+
+  const file = path.join(project, "hints.js");
+  const source = [
+    "const count = 2;",
+    'console.log("value", count);',
+    "const doubled = [1, 2, 3].map((n) => n * 2);",
+    'console.log("doubled:", doubled);',
+    'throw new Error("boom");',
+  ].join("\n");
+  const uri = client.didOpen(file, source);
+
+  // Error lines stay diagnostics; value lines publish no value diagnostics in
+  // this presentation mode.
+  const snapshot = await client.waitForDiagnostics(
+    uri,
+    (diags) => diags.length === 1 && diags[0].severity === 1,
+    { minVersion: 0 },
+  );
+  assert.equal(snapshot.diagnostics[0].code, "easylog-error");
+  assert.equal(snapshot.diagnostics[0].range.start.line, 4);
+  assert.ok(client.inlayRefreshCount > 0, "server asked the client to refresh inlay hints");
+
+  let hints = [];
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline) {
+    hints = await client.inlayHints(uri);
+    if (hints.length === 4) break;
+    await sleep(25);
+  }
+  assert.equal(hints.length, 4);
+  assert.deepEqual(
+    hints.map((hint) => hint.label),
+    ["count = 2", "value 2", "doubled = [ 2, 4, 6 ]", "doubled: [ 2, 4, 6 ]"],
+  );
+
+  for (let line = 0; line < 4; line += 1) {
+    const hint = hints.find((item) => item.position.line === line);
+    assert.ok(hint, `hint present for line ${line}`);
+    assert.equal(hint.position.line, line);
+    assert.equal(hint.position.character, lineLength(source, line));
+    assert.equal(hint.paddingLeft, true);
+    assert.equal(hint.paddingRight, false);
+    assert.equal(hint.tooltip.kind, "markdown");
+    assert.ok(hint.tooltip.value.startsWith(hint.label), "tooltip starts with inline preview");
+  }
+
+  const doubledHint = hints.find((item) => item.position.line === 2);
+  assert.match(doubledHint.tooltip.value, /```json\n/);
+  assert.ok(doubledHint.tooltip.value.includes("doubled = [\n  2,\n  4,\n  6\n]"));
+  assert.ok(doubledHint.tooltip.value.includes("```"));
+
+  // A range-limited request returns only hints in that line range.
+  const scoped = await client.inlayHints(uri, {
+    start: { line: 1, character: 0 },
+    end: { line: 2, character: 1000 },
+  });
+  assert.deepEqual(
+    scoped.map((hint) => hint.position.line),
+    [1, 2],
+  );
+
+  // Clearing a stopped document also clears its hints.
+  const pauseDir = makePauseDir(t);
+  const stopped = await withClient(t, {
+    initializationOptions: { inlineHints: true, debounceMs: 20 },
+    env: { EASYLOG_PAUSE_DIR: pauseDir, EASYLOG_PAUSE_POLL_MS: "20" },
+  });
+  const file2 = path.join(stopped.project, "stop-hints.js");
+  const uri2 = stopped.client.didOpen(file2, "const hidden = 1;\n");
+  await stopped.client.waitForDiagnostics(uri2, () => true);
+  let initialHints = [];
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    initialHints = await stopped.client.inlayHints(uri2);
+    if (initialHints.length === 1) break;
+    await sleep(25);
+  }
+  assert.equal(initialHints.length, 1);
+  stopFile(pauseDir, file2);
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if ((await stopped.client.inlayHints(uri2)).length === 0) break;
+    await sleep(25);
+  }
+  assert.deepEqual(await stopped.client.inlayHints(uri2), []);
 });
 
 test("shows values and console output as inline hint diagnostics", async (t) => {
@@ -763,7 +863,7 @@ test("stops an idle runner and restarts it on the next edit", async (t) => {
   assert.equal(childPids(client.server.pid).length, 1);
 });
 
-test("toggle task pauses a file, clears output and stops its runner, then resumes", async (t) => {
+test("stop-file stops a file and start-file resumes it; repeated actions are idempotent", async (t) => {
   const pauseDir = makePauseDir(t);
   const { client, project } = await withClient(t, {
     initializationOptions: { debounceMs: 20 },
@@ -776,42 +876,54 @@ test("toggle task pauses a file, clears output and stops its runner, then resume
   );
   assert.equal(childPids(client.server.pid).length, 1);
 
-  togglePause(pauseDir, file);
-  const paused = await client.waitForDiagnostics(uri, (diags) => diags.length === 0, {
+  assert.match(stopFile(pauseDir, file), /stopped/);
+  const stopped = await client.waitForDiagnostics(uri, (diags) => diags.length === 0, {
     afterSeq: first.seq,
   });
-  assert.equal(paused.diagnostics.length, 0);
-  assert.equal(childPids(client.server.pid).length, 0, "runner stops when paused");
+  assert.equal(stopped.diagnostics.length, 0);
+  assert.equal(childPids(client.server.pid).length, 0, "runner stops when stopped");
 
-  // Edits while paused produce no output and do not start a runner.
-  client.didChange(uri, "const count = 2;\nconsole.log('edited while paused');\n", 2);
-  await sleep(200);
+  // Repeating stop-file changes nothing and does not re-run anything.
+  assert.match(stopFile(pauseDir, file), /stopped/);
+  await sleep(100);
   assert.equal(client.diagnostics.get(uri).diagnostics.length, 0);
   assert.equal(childPids(client.server.pid).length, 0);
 
-  // Resuming re-runs the latest text right away.
-  togglePause(pauseDir, file);
-  const resumed = await client.waitForDiagnostics(
+  // Edits while stopped produce no output and do not start a runner.
+  client.didChange(uri, "const count = 2;\nconsole.log('edited while stopped');\n", 2);
+  await sleep(150);
+  assert.equal(client.diagnostics.get(uri).diagnostics.length, 0);
+  assert.equal(childPids(client.server.pid).length, 0);
+
+  // Starting re-runs the latest text right away.
+  assert.match(startFile(pauseDir, file), /started/);
+  const started = await client.waitForDiagnostics(
     uri,
     (diags) =>
       diags.some((diag) => preview(diag) === "count = 2") &&
-      diags.some((diag) => preview(diag) === "edited while paused"),
-    { afterSeq: paused.seq },
+      diags.some((diag) => preview(diag) === "edited while stopped"),
+    { afterSeq: stopped.seq },
   );
-  assert.equal(resumed.diagnostics.length, 2);
+  assert.equal(started.diagnostics.length, 2);
+  assert.equal(childPids(client.server.pid).length, 1);
+
+  // Repeating start-file leaves the running file and its output alone.
+  assert.match(startFile(pauseDir, file), /started/);
+  await sleep(100);
+  assert.equal(client.diagnostics.get(uri).diagnostics.length, 2);
   assert.equal(childPids(client.server.pid).length, 1);
 });
 
-test("a file paused before opening stays silent until resumed", async (t) => {
+test("a file stopped before opening stays silent until start-file", async (t) => {
   const pauseDir = makePauseDir(t);
   const { client, project } = await withClient(t, {
     initializationOptions: { debounceMs: 20 },
     env: { EASYLOG_PAUSE_DIR: pauseDir, EASYLOG_PAUSE_POLL_MS: "20" },
   });
-  const file = path.join(project, "pre-paused.js");
+  const file = path.join(project, "pre-stopped.js");
   const text = "const early = 1;\n";
   fs.writeFileSync(file, text, "utf8");
-  togglePause(pauseDir, file);
+  stopFile(pauseDir, file);
 
   const uri = client.didOpen(file, text);
   const quiet = await client.waitForDiagnostics(uri, (diags) => diags.length === 0);
@@ -819,16 +931,16 @@ test("a file paused before opening stays silent until resumed", async (t) => {
   assert.equal(client.diagnostics.get(uri).diagnostics.length, 0);
   assert.equal(childPids(client.server.pid).length, 0);
 
-  togglePause(pauseDir, file);
-  const resumed = await client.waitForDiagnostics(
+  startFile(pauseDir, file);
+  const started = await client.waitForDiagnostics(
     uri,
     (diags) => diags.some((diag) => preview(diag) === "early = 1"),
     { afterSeq: quiet.seq },
   );
-  assert.equal(resumed.diagnostics.length, 1);
+  assert.equal(started.diagnostics.length, 1);
 });
 
-test("pausing cancels pending async output", async (t) => {
+test("stopping cancels pending async output", async (t) => {
   const pauseDir = makePauseDir(t);
   const { client, project } = await withClient(t, {
     initializationOptions: { debounceMs: 20 },
@@ -843,7 +955,7 @@ test("pausing cancels pending async output", async (t) => {
     diags.some((diag) => preview(diag) === "started = true"),
   );
 
-  togglePause(pauseDir, file);
+  stopFile(pauseDir, file);
   const paused = await client.waitForDiagnostics(uri, (diags) => diags.length === 0, {
     afterSeq: first.seq,
   });
@@ -859,12 +971,13 @@ test("pausing cancels pending async output", async (t) => {
   assert.deepEqual(late, []);
 });
 
-test("global toggle disables every open file and resumes them together", async (t) => {
+test("global start/stop is explicit and clears per-file overrides without locks", async (t) => {
   const pauseDir = makePauseDir(t);
   const { client, project } = await withClient(t, {
     initializationOptions: { debounceMs: 20 },
     env: { EASYLOG_PAUSE_DIR: pauseDir, EASYLOG_PAUSE_POLL_MS: "20" },
   });
+  const disabledFile = path.join(path.dirname(pauseDir), "disabled");
   const fileA = path.join(project, "a.js");
   const fileB = path.join(project, "b.js");
   const uriA = client.didOpen(fileA, "const alpha = 1;\nconsole.log('a', alpha);\n");
@@ -879,41 +992,82 @@ test("global toggle disables every open file and resumes them together", async (
   );
   assert.equal(childPids(client.server.pid).length, 2);
 
-  toggleGlobal(pauseDir, "--global");
+  assert.match(stopGlobal(pauseDir), /stopped globally/);
   const stoppedA = await client.waitForDiagnostics(uriA, (diags) => diags.length === 0, {
     afterSeq: firstA.seq,
   });
   const stoppedB = await client.waitForDiagnostics(uriB, (diags) => diags.length === 0, {
     afterSeq: firstB.seq,
   });
-  assert.equal(childPids(client.server.pid).length, 0, "all runners stop when disabled");
+  assert.equal(childPids(client.server.pid).length, 0, "all runners stop when stopped globally");
+  assert.ok(fs.existsSync(disabledFile), "global stopped marker exists");
 
-  // Edits while globally disabled are silent and do not start a runner.
-  client.didChange(uriA, "console.log('edited while disabled');\n", 2);
+  // Repeating stop-global is a no-op.
+  assert.match(stopGlobal(pauseDir), /stopped globally/);
+  await sleep(100);
+  assert.equal(client.diagnostics.get(uriA).diagnostics.length, 0);
+  assert.equal(childPids(client.server.pid).length, 0);
+
+  // Edits while globally stopped are silent and do not start a runner.
+  client.didChange(uriA, "console.log('edited while stopped');\n", 2);
   await sleep(150);
   assert.equal(client.diagnostics.get(uriA).diagnostics.length, 0);
   assert.equal(childPids(client.server.pid).length, 0);
 
-  // A file paused on its own stays paused after the global switch returns.
-  togglePause(pauseDir, fileB);
-  toggleGlobal(pauseDir, "--global");
+  // Starting one file overrides the global stop for that file only.
+  assert.match(startFile(pauseDir, fileA), /started/);
   const resumedA = await client.waitForDiagnostics(
     uriA,
-    (diags) => diags.some((diag) => preview(diag) === "edited while disabled"),
-    { afterSeq: stoppedA.seq },
+    (diags) => diags.some((diag) => preview(diag) === "edited while stopped"),
+    { afterSeq: stoppedA.seq, minVersion: 2 },
   );
   await sleep(150);
   assert.equal(client.diagnostics.get(uriB).diagnostics.length, 0);
   assert.equal(childPids(client.server.pid).length, 1);
+  assert.ok(fs.existsSync(disabledFile), "global stop still set while one file overrides it");
 
-  togglePause(pauseDir, fileB);
-  const resumedB = await client.waitForDiagnostics(
+  // Stopping that file again returns it to the global stopped state.
+  stopFile(pauseDir, fileA);
+  const stoppedA2 = await client.waitForDiagnostics(uriA, (diags) => diags.length === 0, {
+    afterSeq: resumedA.seq,
+  });
+  assert.equal(childPids(client.server.pid).length, 0);
+
+  // Stopping globally removes the start override; it is already stopped, so
+  // no new output event is needed. A later start-global runs everything.
+  assert.match(stopGlobal(pauseDir), /stopped globally/);
+  assert.ok(!fs.existsSync(pauseDir), "global stop clears per-file overrides");
+  assert.match(startGlobal(pauseDir), /started globally/);
+  const globalStartedA = await client.waitForDiagnostics(
+    uriA,
+    (diags) => diags.some((diag) => preview(diag) === "edited while stopped"),
+    { afterSeq: stoppedA2.seq },
+  );
+  const globalStartedB = await client.waitForDiagnostics(
     uriB,
     (diags) => diags.some((diag) => preview(diag) === "b 2"),
     { afterSeq: stoppedB.seq },
   );
-  assert.ok(resumedA.diagnostics.length === 1);
-  assert.equal(resumedB.diagnostics.length, 2);
+  assert.ok(!fs.existsSync(disabledFile), "global started marker cleared");
+  assert.equal(childPids(client.server.pid).length, 2);
+
+  // A per-file stop does not lock the file out of the next global start.
+  stopFile(pauseDir, fileB);
+  const stoppedB2 = await client.waitForDiagnostics(uriB, (diags) => diags.length === 0, {
+    afterSeq: globalStartedB.seq,
+  });
+  assert.equal(childPids(client.server.pid).length, 1);
+  assert.match(startGlobal(pauseDir), /started globally/);
+  await client.waitForDiagnostics(
+    uriB,
+    (diags) => diags.some((diag) => preview(diag) === "b 2"),
+    { afterSeq: stoppedB2.seq },
+  );
+  await sleep(100);
+  assert.ok(!fs.existsSync(pauseDir), "start-global clears per-file stop override");
+  assert.equal(client.diagnostics.get(uriA).diagnostics.length, 1);
+  assert.equal(childPids(client.server.pid).length, 2);
+  assert.ok(globalStartedA.seq <= client.seq);
 });
 
 test("skips .d.ts declaration files", async (t) => {

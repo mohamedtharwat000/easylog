@@ -29,26 +29,34 @@ function marker(pauseDir, canonicalPath) {
   return path.join(pauseDir, key);
 }
 
-test("easylog-toggle creates and removes a pause marker for a file", (t) => {
+test("start-file and stop-file write explicit, idempotent per-file overrides", (t) => {
   const { project, pauseDir } = setup(t);
   const file = path.join(project, "demo.ts");
   fs.writeFileSync(file, "const x = 1;\n", "utf8");
   const canonical = fs.realpathSync(file);
-
-  const paused = runToggle(pauseDir, [file]);
-  assert.equal(paused.status, 0, paused.stderr);
-  assert.match(paused.stdout, /paused/i);
   const fileMarker = marker(pauseDir, canonical);
-  assert.ok(fs.existsSync(fileMarker));
-  assert.equal(fs.readFileSync(fileMarker, "utf8"), `${file}\n`);
 
-  const resumed = runToggle(pauseDir, [file]);
-  assert.equal(resumed.status, 0, resumed.stderr);
-  assert.match(resumed.stdout, /resumed/i);
-  assert.ok(!fs.existsSync(fileMarker));
+  const stopped = runToggle(pauseDir, ["stop-file", file]);
+  assert.equal(stopped.status, 0, stopped.stderr);
+  assert.match(stopped.stdout, /stopped for/i);
+  assert.equal(fs.readFileSync(fileMarker, "utf8"), "stop\n");
+
+  // Repeating stop keeps the same stopped marker.
+  const stoppedAgain = runToggle(pauseDir, ["stop-file", file]);
+  assert.equal(stoppedAgain.status, 0, stoppedAgain.stderr);
+  assert.equal(fs.readFileSync(fileMarker, "utf8"), "stop\n");
+
+  const started = runToggle(pauseDir, ["start-file", file]);
+  assert.equal(started.status, 0, started.stderr);
+  assert.match(started.stdout, /started for/i);
+  assert.equal(fs.readFileSync(fileMarker, "utf8"), "start\n");
+
+  const startedAgain = runToggle(pauseDir, ["start-file", file]);
+  assert.equal(startedAgain.status, 0, startedAgain.stderr);
+  assert.equal(fs.readFileSync(fileMarker, "utf8"), "start\n");
 });
 
-test("easylog-toggle canonicalizes symlinked folders so both paths share a marker", (t) => {
+test("start-file and stop-file canonicalize symlinked folders to one marker", (t) => {
   const { project, pauseDir } = setup(t);
   const realDir = path.join(project, "real");
   fs.mkdirSync(realDir, { recursive: true });
@@ -57,75 +65,100 @@ test("easylog-toggle canonicalizes symlinked folders so both paths share a marke
   const linkDir = path.join(project, "link");
   fs.symlinkSync(realDir, linkDir, "dir");
 
-  runToggle(pauseDir, [path.join(linkDir, "shared.js")]);
+  runToggle(pauseDir, ["stop-file", path.join(linkDir, "shared.js")]);
   const canonical = path.join(fs.realpathSync(realDir), "shared.js");
-  assert.ok(fs.existsSync(marker(pauseDir, canonical)));
+  assert.equal(fs.readFileSync(marker(pauseDir, canonical), "utf8"), "stop\n");
 
-  // Toggling through the other path resumes the same file.
-  runToggle(pauseDir, [realFile]);
-  assert.ok(!fs.existsSync(marker(pauseDir, canonical)));
+  // Starting through the other path updates the same marker.
+  runToggle(pauseDir, ["start-file", realFile]);
+  assert.equal(fs.readFileSync(marker(pauseDir, canonical), "utf8"), "start\n");
 });
 
-test("easylog-toggle works for a file not yet saved to disk", (t) => {
+test("stop-file works for a file not yet saved to disk", (t) => {
   const { project, pauseDir } = setup(t);
   const file = path.join(project, "untitled.js");
-  const result = runToggle(pauseDir, [file]);
+  const result = runToggle(pauseDir, ["stop-file", file]);
   assert.equal(result.status, 0, result.stderr);
   const canonical = path.join(fs.realpathSync(project), "untitled.js");
-  assert.ok(fs.existsSync(marker(pauseDir, canonical)));
+  assert.equal(fs.readFileSync(marker(pauseDir, canonical), "utf8"), "stop\n");
 });
 
-test("easylog-toggle --global toggles the global disable marker", (t) => {
+test("stop-global and start-global are idempotent global switches", (t) => {
   const { root, pauseDir } = setup(t);
   const disabled = path.join(root, "disabled");
 
-  const off = runToggle(pauseDir, ["--global"]);
+  const off = runToggle(pauseDir, ["stop-global"]);
   assert.equal(off.status, 0, off.stderr);
-  assert.match(off.stdout, /disabled globally/i);
+  assert.match(off.stdout, /stopped globally/i);
   assert.ok(fs.existsSync(disabled));
 
-  const on = runToggle(pauseDir, ["--global"]);
+  const offAgain = runToggle(pauseDir, ["stop-global"]);
+  assert.equal(offAgain.status, 0, offAgain.stderr);
+  assert.ok(fs.existsSync(disabled));
+
+  const on = runToggle(pauseDir, ["start-global"]);
   assert.equal(on.status, 0, on.stderr);
-  assert.match(on.stdout, /enabled globally/i);
+  assert.match(on.stdout, /started globally/i);
+  assert.ok(!fs.existsSync(disabled));
+
+  const onAgain = runToggle(pauseDir, ["start-global"]);
+  assert.equal(onAgain.status, 0, onAgain.stderr);
   assert.ok(!fs.existsSync(disabled));
 });
 
-test("easylog-toggle --resume-all clears per-file pauses and the global marker", (t) => {
+test("global actions clear per-file overrides; start-file overrides a global stop", (t) => {
   const { root, project, pauseDir } = setup(t);
   const file = path.join(project, "demo.js");
   fs.writeFileSync(file, "console.log(1);\n", "utf8");
-  runToggle(pauseDir, [file]);
-  runToggle(pauseDir, ["--global"]);
-  assert.ok(fs.existsSync(path.join(root, "disabled")));
+  const disabled = path.join(root, "disabled");
 
-  const all = runToggle(pauseDir, ["--resume-all"]);
+  // A per-file start survives only while no global action resets it.
+  runToggle(pauseDir, ["stop-global"]);
+  const override = runToggle(pauseDir, ["start-file", file]);
+  assert.equal(override.status, 0, override.stderr);
+  assert.ok(fs.existsSync(disabled), "start-file keeps the global stop marker");
+  assert.ok(fs.existsSync(pauseDir), "start-file wrote a per-file override");
+
+  // stop-global clears every override.
+  runToggle(pauseDir, ["stop-global"]);
+  assert.ok(!fs.existsSync(pauseDir));
+  assert.ok(fs.existsSync(disabled));
+
+  // start-global clears the global marker and every old per-file stop.
+  runToggle(pauseDir, ["stop-file", file]);
+  const all = runToggle(pauseDir, ["start-global"]);
   assert.equal(all.status, 0, all.stderr);
-  assert.match(all.stdout, /all files/i);
-  assert.ok(!fs.existsSync(path.join(root, "disabled")));
-  assert.deepEqual(
-    fs.existsSync(pauseDir) ? fs.readdirSync(pauseDir) : [],
-    [],
-  );
+  assert.ok(!fs.existsSync(disabled));
+  assert.ok(!fs.existsSync(pauseDir), "start-global removes per-file overrides");
 });
 
 test("easylog-toggle respects EASYLOG_DISABLED_FILE", (t) => {
   const { root, pauseDir } = setup(t);
   const custom = path.join(root, "custom-off");
   const env = { ...process.env, EASYLOG_PAUSE_DIR: pauseDir, EASYLOG_DISABLED_FILE: custom };
-  const off = spawnSync("/bin/sh", [SCRIPT, "--global"], { env, encoding: "utf8" });
+  const off = spawnSync("/bin/sh", [SCRIPT, "stop-global"], { env, encoding: "utf8" });
   assert.equal(off.status, 0, off.stderr);
   assert.ok(fs.existsSync(custom));
 });
 
-test("easylog-toggle rejects missing or extra arguments", (t) => {
+test("easylog-toggle rejects missing, extra, or legacy arguments", (t) => {
   const { pauseDir } = setup(t);
-  const missing = runToggle(pauseDir, []);
-  assert.notEqual(missing.status, 0);
-  assert.match(missing.stderr, /usage/);
-
-  const extra = runToggle(pauseDir, ["--global", "extra"]);
-  assert.notEqual(extra.status, 0);
-  assert.match(extra.stderr, /usage/);
+  for (const args of [
+    [],
+    ["start-file"],
+    ["stop-file"],
+    ["start-file", "a.js", "extra"],
+    ["stop-file", "a.js", "extra"],
+    ["start-global", "extra"],
+    ["stop-global", "extra"],
+    ["--global"],
+    ["--resume-all"],
+    ["a.js"],
+  ]) {
+    const result = runToggle(pauseDir, args);
+    assert.notEqual(result.status, 0, `expected failure for ${JSON.stringify(args)}`);
+    assert.match(result.stderr, /usage/);
+  }
 });
 
 test("easylog-toggle script is executable", () => {

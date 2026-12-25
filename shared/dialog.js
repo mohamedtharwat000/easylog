@@ -21,16 +21,19 @@ function messageText(message) {
 }
 
 /**
- * Zed renders diagnostic messages as Markdown and shows only the first line
- * inline. The first line stays the compact preview; the fenced block below it
- * is the scrollable, syntax-highlighted dialog with the full output.
+ * Zed renders diagnostic messages and inlay hint tooltips as Markdown and
+ * shows only the first line inline. The first line stays the compact preview;
+ * the fenced block below it is the scrollable, syntax-highlighted dialog with
+ * the full output.
  */
+function dialogMarkdown(preview, detail, language = "text") {
+  if (!detail) return preview;
+  if (detail === preview && normalizeLanguage(language) === "text") return preview;
+  return `${preview}\n\n${toMarkdownCodeBlock(detail, language)}`;
+}
+
 function diagnosticMessage(preview, detail, language = "text") {
-  if (!detail) return { kind: "markdown", value: preview };
-  if (detail === preview && normalizeLanguage(language) === "text") {
-    return { kind: "markdown", value: preview };
-  }
-  return { kind: "markdown", value: `${preview}\n\n${toMarkdownCodeBlock(detail, language)}` };
+  return { kind: "markdown", value: dialogMarkdown(preview, detail, language) };
 }
 
 /** Split a diagnostic message back into its inline preview and full detail. */
@@ -69,6 +72,7 @@ function hoverMarkdown(line, detail, action, language = "text") {
 
 module.exports = {
   diagnosticMessage,
+  dialogMarkdown,
   hoverMarkdown,
   mergeLanguage,
   messageText,

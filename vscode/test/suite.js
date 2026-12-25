@@ -162,28 +162,40 @@ async function testAsyncOutput() {
   assert.equal(diagnostics[0].range.start.line, 0);
 }
 
-async function testToggleCurrentFile() {
-  const document = await openFile("toggle.ts", 'console.log("toggle-visible");\n');
+async function testStartStopCurrentFile() {
+  const document = await openFile("startstop.ts", 'console.log("start-stop-visible");\n');
   await waitForDiagnostics(
     document.uri,
-    (diagnostics) => diagnostics.some((diagnostic) => diagnostic.message === "toggle-visible"),
-    "initial toggle file output",
+    (diagnostics) => diagnostics.some((diagnostic) => diagnostic.message === "start-stop-visible"),
+    "initial current-file output",
   );
 
-  await vscode.commands.executeCommand("easylog.toggleCurrentFile");
-  await waitForDiagnostics(document.uri, (diagnostics) => diagnostics.length === 0, "pause current file");
-  assert.ok(fs.existsSync(pauseDir), "pause directory exists after pausing a file");
+  await vscode.commands.executeCommand("easylog.stopCurrentFile");
+  await waitForDiagnostics(document.uri, (diagnostics) => diagnostics.length === 0, "stop current file");
+  assert.ok(fs.existsSync(pauseDir), "pause directory exists after stopping a file");
 
-  await vscode.commands.executeCommand("easylog.toggleCurrentFile");
+  // Repeating stop is idempotent.
+  await vscode.commands.executeCommand("easylog.stopCurrentFile");
+  await sleep(150);
+  assert.equal(easylogDiagnostics(document.uri).length, 0);
+
+  await vscode.commands.executeCommand("easylog.startCurrentFile");
   await waitForDiagnostics(
     document.uri,
-    (diagnostics) => diagnostics.some((diagnostic) => diagnostic.message === "toggle-visible"),
-    "resume current file",
+    (diagnostics) => diagnostics.some((diagnostic) => diagnostic.message === "start-stop-visible"),
+    "start current file",
+  );
+
+  // Repeating start leaves the output in place.
+  await vscode.commands.executeCommand("easylog.startCurrentFile");
+  await sleep(150);
+  assert.ok(
+    easylogDiagnostics(document.uri).some((diagnostic) => diagnostic.message === "start-stop-visible"),
   );
 }
 
-async function testGlobalToggleAndResumeAll() {
-  const toggleDoc = vscode.workspace.textDocuments.find((doc) => doc.uri.fsPath.endsWith("toggle.ts"));
+async function testGlobalStartStopAndPerFileOverrides() {
+  const otherDoc = vscode.workspace.textDocuments.find((doc) => doc.uri.fsPath.endsWith("startstop.ts"));
   const globalDoc = await openFile("global.ts", 'console.log("global-visible");\n');
   await waitForDiagnostics(
     globalDoc.uri,
@@ -191,39 +203,57 @@ async function testGlobalToggleAndResumeAll() {
     "global file output",
   );
 
-  await vscode.commands.executeCommand("easylog.toggleGlobal");
-  await waitForDiagnostics(globalDoc.uri, (diagnostics) => diagnostics.length === 0, "disable globally");
-  await waitForDiagnostics(toggleDoc.uri, (diagnostics) => diagnostics.length === 0, "clear other file globally");
-  assert.ok(fs.existsSync(disabledFile), "global disabled marker exists");
+  await vscode.commands.executeCommand("easylog.stopGlobal");
+  await waitForDiagnostics(globalDoc.uri, (diagnostics) => diagnostics.length === 0, "stop globally");
+  await waitForDiagnostics(otherDoc.uri, (diagnostics) => diagnostics.length === 0, "clear other file globally");
+  assert.ok(fs.existsSync(disabledFile), "global stopped marker exists");
 
-  await vscode.commands.executeCommand("easylog.toggleGlobal");
+  // Repeating stop-global is idempotent.
+  await vscode.commands.executeCommand("easylog.stopGlobal");
+  await sleep(150);
+  assert.equal(easylogDiagnostics(globalDoc.uri).length, 0);
+  assert.equal(easylogDiagnostics(otherDoc.uri).length, 0);
+
+  // Starting the current file works even while globally stopped.
+  await vscode.commands.executeCommand("easylog.startCurrentFile");
   await waitForDiagnostics(
     globalDoc.uri,
     (diagnostics) => diagnostics.some((diagnostic) => diagnostic.message === "global-visible"),
-    "enable globally",
+    "start current file while global is stopped",
   );
-  assert.ok(!fs.existsSync(disabledFile), "global disabled marker removed");
+  await sleep(150);
+  assert.equal(easylogDiagnostics(otherDoc.uri).length, 0, "other file stays stopped");
+  assert.ok(fs.existsSync(disabledFile), "global stop remains set under the file override");
 
-  // Per-file pause + global disable are independent; resume-all clears both.
-  await vscode.commands.executeCommand("easylog.toggleCurrentFile");
-  await waitForDiagnostics(globalDoc.uri, (diagnostics) => diagnostics.length === 0, "pause current before resume-all");
-  await vscode.commands.executeCommand("easylog.toggleGlobal");
-  await waitForDiagnostics(toggleDoc.uri, (diagnostics) => diagnostics.length === 0, "disable globally before resume-all");
-  assert.ok(fs.existsSync(disabledFile), "both pause switches are active");
+  // Stop globally clears the override and clears all output.
+  await vscode.commands.executeCommand("easylog.stopGlobal");
+  await waitForDiagnostics(globalDoc.uri, (diagnostics) => diagnostics.length === 0, "stop override globally");
+  assert.ok(!fs.existsSync(pauseDir), "stop-global clears per-file overrides");
 
-  await vscode.commands.executeCommand("easylog.resumeAllFiles");
+  // Start globally runs every file and clears the global stop.
+  await vscode.commands.executeCommand("easylog.startGlobal");
   await waitForDiagnostics(
     globalDoc.uri,
     (diagnostics) => diagnostics.some((diagnostic) => diagnostic.message === "global-visible"),
-    "resume-all restores the paused file",
+    "start globally restores current file",
   );
   await waitForDiagnostics(
-    toggleDoc.uri,
-    (diagnostics) => diagnostics.some((diagnostic) => diagnostic.message === "toggle-visible"),
-    "resume-all restores all files",
+    otherDoc.uri,
+    (diagnostics) => diagnostics.some((diagnostic) => diagnostic.message === "start-stop-visible"),
+    "start globally restores the other file",
   );
-  assert.ok(!fs.existsSync(disabledFile), "resume-all clears global disable");
-  assert.ok(!fs.existsSync(pauseDir), "resume-all clears per-file pauses");
+  assert.ok(!fs.existsSync(disabledFile), "global stopped marker removed");
+
+  // A per-file stop does not lock the file out of the next start-global.
+  await vscode.commands.executeCommand("easylog.stopCurrentFile");
+  await waitForDiagnostics(globalDoc.uri, (diagnostics) => diagnostics.length === 0, "stop current before start-global");
+  await vscode.commands.executeCommand("easylog.startGlobal");
+  await waitForDiagnostics(
+    globalDoc.uri,
+    (diagnostics) => diagnostics.some((diagnostic) => diagnostic.message === "global-visible"),
+    "start-global clears per-file stop",
+  );
+  assert.ok(!fs.existsSync(pauseDir), "start-global clears per-file overrides");
 }
 
 async function testConfigurationChange() {
@@ -272,8 +302,8 @@ async function run() {
     testLiveOutputHoverAndCopy,
     testRuntimeError,
     testAsyncOutput,
-    testToggleCurrentFile,
-    testGlobalToggleAndResumeAll,
+    testStartStopCurrentFile,
+    testGlobalStartStopAndPerFileOverrides,
     testConfigurationChange,
   ];
   for (const test of tests) {

@@ -201,31 +201,37 @@ function activate(context) {
 
   // -- Commands -------------------------------------------------------------
 
-  function currentDocument() {
+  function currentFilename() {
     const editor = vscode.window.activeTextEditor;
     if (!editor || !isSupportedDocument(editor.document)) {
       vscode.window.showWarningMessage("Open a JavaScript or TypeScript file first.");
       return null;
     }
-    return editor.document;
+    return resolveDocumentPath(editor.document.uri.toString(), editor.document.languageId, rootDir);
   }
 
-  async function toggleCurrentFile() {
-    const document = currentDocument();
-    if (!document) return;
-    const filename = resolveDocumentPath(document.uri.toString(), document.languageId, rootDir);
-    const state = pauseStore.toggleFile(filename);
-    vscode.window.setStatusBarMessage(`EasyLog ${state} for ${path.basename(filename)}`, 3000);
+  function startCurrentFile() {
+    const filename = currentFilename();
+    if (!filename) return;
+    pauseStore.startFile(filename);
+    vscode.window.setStatusBarMessage(`EasyLog started for ${path.basename(filename)}`, 3000);
   }
 
-  function toggleGlobal() {
-    const state = pauseStore.toggleGlobal();
-    vscode.window.setStatusBarMessage(`EasyLog ${state} globally`, 3000);
+  function stopCurrentFile() {
+    const filename = currentFilename();
+    if (!filename) return;
+    pauseStore.stopFile(filename);
+    vscode.window.setStatusBarMessage(`EasyLog stopped for ${path.basename(filename)}`, 3000);
   }
 
-  function resumeAllFiles() {
-    pauseStore.resumeAllFiles();
-    vscode.window.setStatusBarMessage("EasyLog enabled for all files", 3000);
+  function startGlobal() {
+    pauseStore.startGlobal();
+    vscode.window.setStatusBarMessage("EasyLog started globally", 3000);
+  }
+
+  function stopGlobal() {
+    pauseStore.stopGlobal();
+    vscode.window.setStatusBarMessage("EasyLog stopped globally", 3000);
   }
 
   async function copyOutput(uriString, line) {
@@ -240,9 +246,10 @@ function activate(context) {
   const disposables = [
     output,
     view,
-    vscode.commands.registerCommand("easylog.toggleCurrentFile", toggleCurrentFile),
-    vscode.commands.registerCommand("easylog.toggleGlobal", toggleGlobal),
-    vscode.commands.registerCommand("easylog.resumeAllFiles", resumeAllFiles),
+    vscode.commands.registerCommand("easylog.startCurrentFile", startCurrentFile),
+    vscode.commands.registerCommand("easylog.stopCurrentFile", stopCurrentFile),
+    vscode.commands.registerCommand("easylog.startGlobal", startGlobal),
+    vscode.commands.registerCommand("easylog.stopGlobal", stopGlobal),
     vscode.commands.registerCommand(COPY_COMMAND, copyOutput),
     vscode.languages.registerHoverProvider(LANGUAGE_SELECTOR, {
       provideHover: (document, position) => view.hover(document.uri.toString(), position.line),

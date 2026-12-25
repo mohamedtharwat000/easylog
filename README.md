@@ -15,8 +15,8 @@ A live JavaScript / TypeScript scratchpad for [Zed](https://zed.dev) and [VS Cod
 - **Local imports work** — relative `import`/`require` of `.ts`, `.tsx`, `.js`, `.jsx`, `.json`, and packages from `node_modules` are resolved from the file's location.
 - **Async output** — `setTimeout`, `setInterval`, promises, `fetch`, and top-level `await` are tracked while the run is active.
 - **Errors where they happen** — syntax errors show a code frame; runtime errors are placed on the line that threw (red error diagnostic).
-- **Readable log dialog** — inline previews stay compact; hover the inline log in Zed or the source line in VS Code for one rendered Markdown popup with the complete, pretty-printed, syntax-highlighted multi-line output and a copy action. Long arrays and JSON scroll inside the dialog instead of collapsing to `… more items`.
-- **Enable / disable globally or per file** — turn EasyLog off for everything with one command, or pause just the current file. Disabled files show no inline output and run no code.
+- **Readable log dialog** — inline previews stay compact; hover the displayed inline hint in Zed or the source line in VS Code for one rendered Markdown popup with the complete, pretty-printed, syntax-highlighted multi-line output. Long arrays and JSON scroll inside the dialog instead of collapsing to `… more items`. In VS Code the popup includes a **Copy full output** link; in Zed error popups include **Copy Diagnostic**.
+- **Explicit start / stop globally or per file** — four direct, idempotent actions: **Start on Current File**, **Stop on Current File**, **Start Globally**, and **Stop Globally**. No toggle guessing and no stale markers locking a file in the wrong state.
 
 Example output on a TypeScript file (default console-only mode):
 
@@ -83,7 +83,7 @@ VS Code asks you to trust the workspace on first use because EasyLog executes th
 
 Open a `.js`, `.ts`, or `.tsx` file (or try `examples/demo.ts`). Within a moment after typing, console logs appear at the end of the lines that produced them. (See [Configuration](#configuration) if you want automatic values for every declaration/expression too.)
 
-- **Zed:** make sure inline diagnostics are on (they usually are by default) in `settings.json`:
+- **Zed:** enable both inline diagnostics (for error popups) and inlay hints (for the hoverable value output) in `settings.json`:
 
   ```json
   {
@@ -91,38 +91,64 @@ Open a `.js`, `.ts`, or `.tsx` file (or try `examples/demo.ts`). Within a moment
       "inline": {
         "enabled": true
       }
+    },
+    "inlay_hints": {
+      "enabled": true
     }
   }
   ```
 
-  Hover the inline log or source line to see the full expanded output in a scrollable Markdown dialog. **Copy Diagnostic** copies the message; the Problems panel also lists every item.
+  Hover the inline log itself — the displayed inlay hint after the code — to open the full expanded output in a scrollable Markdown dialog. Error diagnostics still appear in the Problems panel and their diagnostic popup has **Copy Diagnostic**.
 
 - **VS Code:** inline previews are drawn after the line, errors get red underlines, and full output is available in the Problems panel. Hover the source line to open the Markdown dialog; use the **Copy full output** link in the popup to copy the dialog text.
 
-## Enable / disable (global or current file)
+## Start / stop (global or current file)
 
-Stopping clears inline output for the affected file(s), cancels pending timers/results, and stops runner processes. Edits while stopped produce no output. Running the toggle again immediately re-runs the latest text and resumes live output. The global switch and per-file pauses are independent: a file paused on its own stays paused after EasyLog is re-enabled globally until you resume that file (or run **Resume All Files**).
+There are exactly four actions, with the same names in both editors:
 
-State lives outside the editor, so it persists across restarts **and is shared between Zed and VS Code**:
+- **Start on Current File** — run the current file and clear any stop override on it.
+- **Stop on Current File** — stop the current file and clear its output.
+- **Start Globally** — run every file now and clear all per-file overrides.
+- **Stop Globally** — stop every file and clear all per-file overrides.
 
-- `~/.easylog/paused/` — one small marker file per paused path.
-- `~/.easylog/disabled` — present while EasyLog is disabled globally.
+All four are idempotent: running the same action twice is harmless. The state
+model is a global switch plus an optional per-file override:
+
+- A per-file override wins over the global switch, so **Start on Current File**
+  also works while EasyLog is stopped globally.
+- **Start Globally** and **Stop Globally** reset every per-file override, so a
+  previous stop can never act like a lock against a global start, and a
+  previous start override never survives a global stop.
+- Stopping clears inline output, cancels pending timers/results, and stops
+  runner processes. Edits while stopped produce no output.
+
+State lives outside the editor, so it persists across restarts **and is shared
+between Zed and VS Code**:
+
+- `~/.easylog/paused/<hash>` — one marker per file whose first line is `start`
+  or `stop`. Old markers from the previous toggle version are treated as `stop`.
+- `~/.easylog/disabled` — present while the global switch is stopped.
 
 ### Zed
 
-Zed 1.33 extensions cannot register their own command-palette commands, so **Zed tasks** are provided instead. Press `cmd-shift-p`, run **`task: spawn`**, and pick:
+Zed 1.33's extension API cannot register new entries in the `cmd-shift-p`
+command palette, so the four actions are provided as **Zed tasks** (the palette
+still only lists Zed's built-in `task: spawn` command). Press `cmd-shift-p`, run
+`task: spawn`, and pick one of the exact four labels:
 
-- **`EasyLog: Toggle Current File`** — pause or resume just the file you are editing.
-- **`EasyLog: Toggle Globally`** — disable EasyLog for every file, or enable it again.
-- **`EasyLog: Resume All Files`** — clear all per-file pauses and turn the global switch back on.
+- **`EasyLog: Start on Current File`**
+- **`EasyLog: Stop on Current File`**
+- **`EasyLog: Start Globally`**
+- **`EasyLog: Stop Globally`**
 
-The tasks are defined in `~/.config/zed/tasks.json`. If you move this repository, update the paths there. To copy the definitions to another machine, add:
+The tasks are defined in `~/.config/zed/tasks.json` (already updated on this
+machine). If you move this repository, update the absolute paths:
 
 ```json
 [
   {
-    "label": "EasyLog: Toggle Current File",
-    "command": "sh \"/absolute/path/to/easylog/bin/easylog-toggle\" \"$ZED_FILE\"",
+    "label": "EasyLog: Start on Current File",
+    "command": "sh \"/absolute/path/to/easylog/bin/easylog-toggle\" start-file \"$ZED_FILE\"",
     "reveal": "never",
     "hide": "always",
     "use_new_terminal": true,
@@ -132,8 +158,8 @@ The tasks are defined in `~/.config/zed/tasks.json`. If you move this repository
     "show_command": false
   },
   {
-    "label": "EasyLog: Toggle Globally",
-    "command": "sh \"/absolute/path/to/easylog/bin/easylog-toggle\" --global",
+    "label": "EasyLog: Stop on Current File",
+    "command": "sh \"/absolute/path/to/easylog/bin/easylog-toggle\" stop-file \"$ZED_FILE\"",
     "reveal": "never",
     "hide": "always",
     "use_new_terminal": true,
@@ -143,8 +169,19 @@ The tasks are defined in `~/.config/zed/tasks.json`. If you move this repository
     "show_command": false
   },
   {
-    "label": "EasyLog: Resume All Files",
-    "command": "sh \"/absolute/path/to/easylog/bin/easylog-toggle\" --resume-all",
+    "label": "EasyLog: Start Globally",
+    "command": "sh \"/absolute/path/to/easylog/bin/easylog-toggle\" start-global",
+    "reveal": "never",
+    "hide": "always",
+    "use_new_terminal": true,
+    "allow_concurrent_runs": true,
+    "shell": { "program": "sh" },
+    "show_summary": false,
+    "show_command": false
+  },
+  {
+    "label": "EasyLog: Stop Globally",
+    "command": "sh \"/absolute/path/to/easylog/bin/easylog-toggle\" stop-global",
     "reveal": "never",
     "hide": "always",
     "use_new_terminal": true,
@@ -156,15 +193,18 @@ The tasks are defined in `~/.config/zed/tasks.json`. If you move this repository
 ]
 ```
 
-Optional keyboard shortcuts in `~/.config/zed/keymap.json` (pick shortcuts you do not use for anything else):
+To bypass the task picker, bind the four tasks directly in
+`~/.config/zed/keymap.json` (pick shortcuts you do not already use):
 
 ```json
 [
   {
     "context": "Workspace",
     "bindings": {
-      "cmd-alt-shift-q": ["task::Spawn", { "task_name": "EasyLog: Toggle Current File" }],
-      "cmd-alt-shift-g": ["task::Spawn", { "task_name": "EasyLog: Toggle Globally" }]
+      "cmd-alt-shift-1": ["task::Spawn", { "task_name": "EasyLog: Start on Current File" }],
+      "cmd-alt-shift-2": ["task::Spawn", { "task_name": "EasyLog: Stop on Current File" }],
+      "cmd-alt-shift-3": ["task::Spawn", { "task_name": "EasyLog: Start Globally" }],
+      "cmd-alt-shift-4": ["task::Spawn", { "task_name": "EasyLog: Stop Globally" }]
     }
   }
 ]
@@ -174,38 +214,39 @@ The tasks run only on macOS/Linux (they need `/bin/sh` and `shasum` or `sha256su
 
 ### VS Code
 
-Use the Command Palette (`cmd-shift-p` / `ctrl-shift-p`):
+Use the Command Palette (`cmd-shift-p` / `ctrl-shift-p`); all four appear directly:
 
-- **`EasyLog: Toggle Current File`**
-- **`EasyLog: Toggle Globally`**
-- **`EasyLog: Resume All Files`**
+- **`EasyLog: Start on Current File`** — `easylog.startCurrentFile`
+- **`EasyLog: Stop on Current File`** — `easylog.stopCurrentFile`
+- **`EasyLog: Start Globally`** — `easylog.startGlobal`
+- **`EasyLog: Stop Globally`** — `easylog.stopGlobal`
 
 Optional keyboard shortcuts in `keybindings.json`:
 
 ```json
 [
-  {
-    "key": "cmd+alt+shift+q",
-    "command": "easylog.toggleCurrentFile"
-  },
-  {
-    "key": "cmd+alt+shift+g",
-    "command": "easylog.toggleGlobal"
-  }
+  { "key": "cmd+alt+shift+1", "command": "easylog.startCurrentFile" },
+  { "key": "cmd+alt+shift+2", "command": "easylog.stopCurrentFile" },
+  { "key": "cmd+alt+shift+3", "command": "easylog.startGlobal" },
+  { "key": "cmd+alt+shift+4", "command": "easylog.stopGlobal" }
 ]
 ```
 
 ### Terminal
 
-The same markers can be controlled from a shell. The CLI is used by the Zed tasks and works from any terminal:
+The same state can be controlled from a shell. The CLI is used by the Zed tasks
+and works from any terminal:
 
 ```sh
-/path/to/easylog/bin/easylog-toggle /absolute/path/to/file.ts
-/path/to/easylog/bin/easylog-toggle --global
-/path/to/easylog/bin/easylog-toggle --resume-all
+/path/to/easylog/bin/easylog-toggle start-file /absolute/path/to/file.ts
+/path/to/easylog/bin/easylog-toggle stop-file /absolute/path/to/file.ts
+/path/to/easylog/bin/easylog-toggle start-global
+/path/to/easylog/bin/easylog-toggle stop-global
 ```
 
-All three front ends share `~/.easylog/paused/` and `~/.easylog/disabled`, so toggling a file from Zed is immediately seen by VS Code and vice versa. `EASYLOG_PAUSE_DIR` and `EASYLOG_DISABLED_FILE` override the marker locations.
+All front ends share `~/.easylog/paused/` and `~/.easylog/disabled`, so starting
+or stopping a file from Zed is immediately seen by VS Code and vice versa.
+`EASYLOG_PAUSE_DIR` and `EASYLOG_DISABLED_FILE` override the marker locations.
 
 ## Configuration
 
@@ -310,9 +351,9 @@ VS Code ──LSP──▶ VS Code adapter (vscode/) ──▶ LSP server (serve
                                          runner process (server/src/runner.js)
 ```
 
-Both adapters speak the same LSP protocol to the same server. The server publishes one diagnostic per source line: the first line of the diagnostic message is the compact preview, followed by a fenced code block with the full expanded output. Each editor adapter presents that data natively:
+Both adapters speak the same LSP protocol to the same server. For every source line the server builds a compact preview and a fenced code block with the full, pretty-printed output. Error lines are always published as error diagnostics so they keep a red range and copy action; value-only lines are published according to the client:
 
-- **Zed:** diagnostics are inline hints; the first line renders inline and the Markdown message renders in the diagnostic popup with the full output and copy action. Hovering the inline log opens that single rich popup (the server does not advertise LSP hover, so Zed does not stack a second popup).
+- **Zed:** the extension starts the server in inlay-hint mode. Value-only lines are LSP **inlay hints** with the preview as the label and the full Markdown dialog as the tooltip, because Zed only lets the pointer hover inlay hints — not inline diagnostic previews. Hovering the displayed hint after the line opens the rich popup. Error lines stay error diagnostics with **Copy Diagnostic**. Inlay hints and inline diagnostics must both be enabled in Zed settings.
 - **VS Code:** the adapter maps diagnostics to VS Code's Problems panel and error underlines, renders previews as inline after-line decorations, registers a hover provider for source lines, and adds a **Copy full output** command link. It spawns the shared server using VS Code's built-in Node/Electron runtime.
 
 Shared modules:
@@ -338,8 +379,9 @@ Output from module top-level evaluation is suppressed so importing a module does
 ## Limitations
 
 - This is a focused live-console scratchpad, not a full Quokka/Wallaby replacement: no coverage gutter, no inline timing/profiling, no debugger integration, no npm auto-install.
-- Inline output is derived from diagnostics, so only the first line of a message is shown inline. In Zed, hover the inline log; in VS Code, hover the source line (or open the Problems panel) for the expanded Markdown dialog with the full output. In VS Code, the copy link is in the hover popup; in Zed, use **Copy Diagnostic** in the diagnostic popup. The inline preview is collapsed and capped at 240 characters (inspect depth 5, strings/arrays capped). The dialog pretty-prints the full value instead: JSON data is highlighted as `json`, other JavaScript values as `js`, with indented multi-line output and no item/string cutoff, up to 50,000 characters per event and 60,000 per line; anything beyond that is truncated with a notice. A single string argument that parses as JSON is beautified automatically.
+- The inline preview shows only a compact, collapsed summary. In Zed, hover the displayed inlay hint after the line to open the full Markdown dialog; error diagnostics also have **Copy Diagnostic** in their popup. Inlay hint tooltips do not have a copy button because Zed's shared hover popup hides code-block copy controls; use the error popup's copy button or copy from the dialog text. In VS Code, hover the source line (or open the Problems panel) for the full dialog and its **Copy full output** link. The inline preview is collapsed and capped at 240 characters (inspect depth 5, strings/arrays capped). The dialog pretty-prints the full value instead: JSON data is highlighted as `json`, other JavaScript values as `js`, with indented multi-line output and no item/string cutoff, up to 50,000 characters per event and 60,000 per line; anything beyond that is truncated with a notice. A single string argument that parses as JSON is beautified automatically.
 - VS Code does not currently dispatch hover events to virtual text drawn after a line, so hover the source line itself (not the inline preview) to open the full dialog there.
+- In Zed, value output appears through LSP inlay hints. Keep both `"inlay_hints": { "enabled": true }` and `"diagnostics": { "inline": { "enabled": true } }` enabled; with inlay hints off only errors are shown inline.
 - To keep the editor responsive, a run records at most 40 events per line and 5000 events overall; output beyond that is suppressed with a notice.
 - Async output is collected only until the run settles, capped by `timeoutMs` (default 5 s). Timers or requests still pending after that are cancelled.
 - TSX uses Babel's automatic JSX runtime (`react/jsx-runtime`), so `react` must be installed in the project for TSX files to run. Plain TS/JS with JSX-like generics is unaffected.
@@ -351,7 +393,7 @@ Output from module top-level evaluation is suppressed so importing a module does
 ```sh
 cd server
 npm ci
-npm test          # builds bundles and runs 51 unit + LSP integration tests
+npm test          # builds bundles and runs 55 unit + LSP integration tests
 npm run build     # bundles easylog-server.cjs and easylog-runner.cjs into server/dist
 ```
 
@@ -359,7 +401,7 @@ From the repository root:
 
 ```sh
 npm run build        # same server bundle build
-npm test             # server test suite (51 tests)
+npm test             # server test suite (55 tests)
 npm run test:vscode  # builds, then runs VS Code integration tests in an isolated profile
 npm run package      # builds and packages easylog-0.1.0.vsix (uses npx @vscode/vsce)
 ```
@@ -385,8 +427,8 @@ Cargo.toml / src/lib.rs      Rust WASM extension (embeds server bundles, launche
 extension.wasm               Built Zed extension
 shared/dialog.js             Shared hover/diagnostic Markdown formatting
 shared/document.js           Shared document path resolution
-shared/pause.js              Shared per-file pause markers and global disable switch
-bin/easylog-toggle           Shell script for per-file and global enable/disable tasks
+shared/pause.js              Shared per-file start/stop overrides and global stop switch
+bin/easylog-toggle           Shell CLI for the four start/stop tasks
 examples/                    Small demo files (JS, TS, imports)
 vscode/extension.js          VS Code adapter: server lifecycle, document sync, commands
 vscode/view.js               VS Code diagnostics, inline previews, hover, copy support
@@ -396,7 +438,7 @@ server/src/instrument.js     Babel instrumentation (console wrapping, value prob
 server/src/runner.js         VM runner: timers/fetch tracking, module loading
 server/src/runner-client.js  Runner process management, watchdog, idle exit
 server/src/server.js         LSP server: document lifecycle, runs, pause/reload
-server/src/diagnostics.js    Inline previews + full Markdown dialog rendering
+server/src/diagnostics.js    Inline previews, inlay hints, full Markdown dialog rendering
 server/src/format.js         Value/console formatting helpers
 server/src/logging.js        stderr + optional EASYLOG_DEBUG_LOG logging
 server/test/                 Node test suite (instrumentation + end-to-end LSP over stdio)

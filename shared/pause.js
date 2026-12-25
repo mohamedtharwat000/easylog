@@ -5,6 +5,9 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 
+const FILE_START = "start";
+const FILE_STOP = "stop";
+
 function envPath(env, name, fallback) {
   const raw = env[name];
   return raw && raw.trim() ? raw.trim() : fallback;
@@ -16,8 +19,13 @@ function positiveNumber(value, fallback) {
 }
 
 /**
- * Per-file pause markers and the global disable switch live outside the
- * editor so they survive restarts and are shared between Zed and VS Code.
+ * Explicit start/stop state shared by Zed, VS Code, and the terminal CLI.
+ *
+ * There is one global switch (stopped when `disabled` exists) and an optional
+ * per-file override saved in `paused/<hash>`. The override wins over the
+ * global switch, so "Start on Current File" also works while EasyLog is
+ * stopped globally. Global actions clear every per-file override, which keeps
+ * them idempotent and avoids stale markers acting like locks.
  */
 function createPauseStore(env = process.env) {
   const pauseDir = envPath(env, "EASYLOG_PAUSE_DIR", path.join(os.homedir(), ".easylog", "paused"));
@@ -59,38 +67,67 @@ function createPauseStore(env = process.env) {
     return null;
   }
 
-  function isPaused(filename) {
-    return markerPaths(filename).some((marker) => fs.existsSync(marker));
+  function clearFileOverrides() {
+    fs.rmSync(pauseDir, { recursive: true, force: true });
+  }
+
+  function fileOverride(filename) {
+    for (const marker of markerPaths(filename)) {
+      let contents;
+      try {
+        contents = fs.readFileSync(marker, "utf8");
+      } catch (error) {
+        continue;
+      }
+      const firstLine = contents.split(/\r?\n/, 1)[0].trim().toLowerCase();
+      // Old toggle markers stored the file path; treat them as stopped.
+      return firstLine === FILE_START ? FILE_START : FILE_STOP;
+    }
+    return null;
   }
 
   function isGloballyDisabled() {
     return fs.existsSync(disabledFile);
   }
 
-  function toggleFile(filename) {
-    const markers = markerPaths(filename);
-    if (markers.some((marker) => fs.existsSync(marker))) {
-      for (const marker of markers) fs.rmSync(marker, { force: true });
-      return "resumed";
-    }
-    fs.mkdirSync(pauseDir, { recursive: true });
-    fs.writeFileSync(markers[0], `${filename}\n`);
-    return "paused";
+  /** Effective state: an explicit file override wins over the global switch. */
+  function isPaused(filename) {
+    const override = fileOverride(filename);
+    if (override === FILE_START) return false;
+    if (override === FILE_STOP) return true;
+    return isGloballyDisabled();
   }
 
-  function toggleGlobal() {
-    if (fs.existsSync(disabledFile)) {
-      fs.rmSync(disabledFile, { force: true });
-      return "enabled";
-    }
+  function setFileOverride(filename, state) {
+    const markers = markerPaths(filename);
+    fs.mkdirSync(pauseDir, { recursive: true });
+    for (const marker of markers) fs.rmSync(marker, { force: true });
+    fs.writeFileSync(markers[0], `${state}\n`);
+  }
+
+  function startFile(filename) {
+    setFileOverride(filename, FILE_START);
+    return "started";
+  }
+
+  function stopFile(filename) {
+    setFileOverride(filename, FILE_STOP);
+    return "stopped";
+  }
+
+  function startGlobal() {
+    // Clear per-file overrides first so a polling server never sees a stale
+    // "stop" marker after the global switch turns on.
+    clearFileOverrides();
+    fs.rmSync(disabledFile, { force: true });
+    return "started";
+  }
+
+  function stopGlobal() {
     fs.mkdirSync(path.dirname(disabledFile), { recursive: true });
     fs.writeFileSync(disabledFile, "");
-    return "disabled";
-  }
-
-  function resumeAllFiles() {
-    fs.rmSync(pauseDir, { recursive: true, force: true });
-    fs.rmSync(disabledFile, { force: true });
+    clearFileOverrides();
+    return "stopped";
   }
 
   return {
@@ -98,11 +135,13 @@ function createPauseStore(env = process.env) {
     pauseDir,
     disabledFile,
     ensurePauseDir,
-    isPaused,
+    fileOverride,
     isGloballyDisabled,
-    toggleFile,
-    toggleGlobal,
-    resumeAllFiles,
+    isPaused,
+    startFile,
+    stopFile,
+    startGlobal,
+    stopGlobal,
   };
 }
 
@@ -112,9 +151,11 @@ module.exports = {
   createPauseStore,
   PAUSE_POLL_MS: store.pollMs,
   ensurePauseDir: store.ensurePauseDir,
+  fileOverride: store.fileOverride,
   isGloballyDisabled: store.isGloballyDisabled,
   isPaused: store.isPaused,
-  resumeAllFiles: store.resumeAllFiles,
-  toggleFile: store.toggleFile,
-  toggleGlobal: store.toggleGlobal,
+  startFile: store.startFile,
+  stopFile: store.stopFile,
+  startGlobal: store.startGlobal,
+  stopGlobal: store.stopGlobal,
 };

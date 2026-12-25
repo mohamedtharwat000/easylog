@@ -43,9 +43,10 @@
     "onLanguage:javascriptreact",
     "onLanguage:typescript",
     "onLanguage:typescriptreact",
-    "onCommand:easylog.toggleCurrentFile",
-    "onCommand:easylog.toggleGlobal",
-    "onCommand:easylog.resumeAllFiles"
+    "onCommand:easylog.startCurrentFile",
+    "onCommand:easylog.stopCurrentFile",
+    "onCommand:easylog.startGlobal",
+    "onCommand:easylog.stopGlobal"
   ],
   "contributes": {
     "configuration": {
@@ -95,18 +96,23 @@
     },
     "commands": [
       {
-        "command": "easylog.toggleCurrentFile",
-        "title": "Toggle Current File",
+        "command": "easylog.startCurrentFile",
+        "title": "Start on Current File",
         "category": "EasyLog"
       },
       {
-        "command": "easylog.toggleGlobal",
-        "title": "Toggle Globally",
+        "command": "easylog.stopCurrentFile",
+        "title": "Stop on Current File",
         "category": "EasyLog"
       },
       {
-        "command": "easylog.resumeAllFiles",
-        "title": "Resume All Files",
+        "command": "easylog.startGlobal",
+        "title": "Start Globally",
+        "category": "EasyLog"
+      },
+      {
+        "command": "easylog.stopGlobal",
+        "title": "Stop Globally",
         "category": "EasyLog"
       }
     ]

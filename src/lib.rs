@@ -136,7 +136,25 @@ impl zed::Extension for EasyLogExtension {
         language_server_id: &LanguageServerId,
         worktree: &zed::Worktree,
     ) -> Result<Option<serde_json::Value>> {
-        Ok(Self::settings_json(language_server_id, worktree))
+        // Tell the shared server that Zed can show value output as LSP inlay
+        // hints, whose displayed label can itself be hovered for the rich
+        // dialog. VS Code keeps using diagnostics and its own hover provider.
+        let mut settings = Self::settings_json(language_server_id, worktree)
+            .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new()));
+        match &mut settings {
+            serde_json::Value::Object(map) => {
+                map.insert("inlineHints".to_string(), serde_json::Value::Bool(true));
+            }
+            other => {
+                let mut map = serde_json::Map::new();
+                map.insert("inlineHints".to_string(), serde_json::Value::Bool(true));
+                if !other.is_null() {
+                    map.insert("settings".to_string(), other.take());
+                }
+                settings = serde_json::Value::Object(map);
+            }
+        }
+        Ok(Some(settings))
     }
 
     fn language_server_workspace_configuration(
