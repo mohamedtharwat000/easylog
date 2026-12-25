@@ -18,7 +18,7 @@ function normalizeText(value) {
   return String(value ?? "").replace(/\r\n?/g, "\n").trimEnd();
 }
 
-/** Full, multi-line text for the hover / diagnostic dialog. */
+/** Full, multi-line text for the diagnostic dialog. */
 function formatEventFull(event) {
   if (event.kind === "value") return sanitizePreview(event.preview) || "(undefined)";
   if (event.kind === "log") return logPrefix(event.method) + normalizeText(event.text ?? event.preview);
@@ -111,7 +111,7 @@ function buildLine(doc, lineNumber, events) {
 
 /**
  * Turn the events collected for one run into inline diagnostics and the
- * per-line full detail used by hover.
+ * per-line full detail used by the diagnostic dialog.
  */
 function buildDiagnostics(doc, run) {
   const diagnostics = [];

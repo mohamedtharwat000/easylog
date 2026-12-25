@@ -21,4 +21,7 @@ examples/**
 vscode/test/**
 **/*.test.js
 **/.DS_Store
+**/*.png
+**/*.jpg
+**/*.jpeg
 **/*.vsix

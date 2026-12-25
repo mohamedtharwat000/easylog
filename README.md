@@ -15,7 +15,7 @@ A live JavaScript / TypeScript scratchpad for [Zed](https://zed.dev) and [VS Cod
 - **Local imports work** — relative `import`/`require` of `.ts`, `.tsx`, `.js`, `.jsx`, `.json`, and packages from `node_modules` are resolved from the file's location.
 - **Async output** — `setTimeout`, `setInterval`, promises, `fetch`, and top-level `await` are tracked while the run is active.
 - **Errors where they happen** — syntax errors show a code frame; runtime errors are placed on the line that threw (red error diagnostic).
-- **Readable log dialog** — inline previews stay compact; hover the source line (or the inline log in Zed) for a rendered Markdown popup with the complete, expanded multi-line output and a copy action. Long output scrolls.
+- **Readable log dialog** — inline previews stay compact; hover the inline log in Zed or the source line in VS Code for one rendered Markdown popup with the complete, expanded multi-line output and a copy action. Long output scrolls.
 - **Enable / disable globally or per file** — turn EasyLog off for everything with one command, or pause just the current file. Disabled files show no inline output and run no code.
 
 Example output on a TypeScript file (default console-only mode):
@@ -312,14 +312,14 @@ VS Code ──LSP──▶ VS Code adapter (vscode/) ──▶ LSP server (serve
 
 Both adapters speak the same LSP protocol to the same server. The server publishes one diagnostic per source line: the first line of the diagnostic message is the compact preview, followed by a fenced code block with the full expanded output. Each editor adapter presents that data natively:
 
-- **Zed:** diagnostics are inline hints; the first line renders inline, the Markdown message renders in the hover/copy dialog, and `textDocument/hover` returns the same full Markdown for a source line.
+- **Zed:** diagnostics are inline hints; the first line renders inline and the Markdown message renders in the diagnostic popup with the full output and copy action. Hovering the inline log opens that single rich popup (the server does not advertise LSP hover, so Zed does not stack a second popup).
 - **VS Code:** the adapter maps diagnostics to VS Code's Problems panel and error underlines, renders previews as inline after-line decorations, registers a hover provider for source lines, and adds a **Copy full output** command link. It spawns the shared server using VS Code's built-in Node/Electron runtime.
 
 Shared modules:
 
 - **Instrumentation** (`server/src/instrument.js`): the file is parsed with Babel (TypeScript + React presets, CommonJS module transform). In the default console-only mode, `console.*` calls are left in place and recorded by the runner's sandbox `console` with their call-site line. With `showValues: true`, an extra pass inserts value probes after variable declarations and expression statements and wraps `console.*` calls. Generated code keeps one line per source line where possible so errors and logs map back to the right row.
 - **Runner** (`server/src/runner.js`): a persistent child process per document executes the transformed code inside a fresh `vm` context. It provides a custom `require` for relative TS/JS/JSON modules and packages, wraps timers and `fetch` so pending async work can be tracked, enforces the async window, and is killed/restarted after blocking synchronous code hits the watchdog.
-- **Server** (`server/src/server.js`): debounces edits, keeps one runner per open document, turns events into hint diagnostics (one per line, zero-width at end of line), uses error diagnostics for runtime/syntax errors, polls the pause/disable markers, and answers hover requests with the full output for the line.
+- **Server** (`server/src/server.js`): debounces edits, keeps one runner per open document, turns events into hint diagnostics (one per line, zero-width at end of line), uses error diagnostics for runtime/syntax errors, and polls the pause/disable markers.
 - **Shared helpers** (`shared/`): pause markers (`pause.js`), document paths (`document.js`), and dialog Markdown formatting (`dialog.js`) used by both the server and the VS Code adapter.
 - **Zed extension** (`src/lib.rs`): registers the `easylog` language server for `JavaScript`, `TypeScript`, and `TSX`, resolves Node via `zed::node_binary_path()` with a fallback to `node` in the worktree shell, and writes the embedded server bundles into Zed's extension work directory.
 - **VS Code extension** (`vscode/`): manifest in `package.json`; adapter in `extension.js`, LSP transport in `lsp-client.js`, and editor presentation in `view.js`.
@@ -338,7 +338,7 @@ Output from module top-level evaluation is suppressed so importing a module does
 ## Limitations
 
 - This is a focused live-console scratchpad, not a full Quokka/Wallaby replacement: no coverage gutter, no inline timing/profiling, no debugger integration, no npm auto-install.
-- Inline output is derived from diagnostics, so only the first line of a message is shown inline. Hover the source line (and in Zed, the inline log too) or open the Problems panel for the expanded Markdown dialog with the full output. In VS Code, the copy link is in the hover popup; in Zed, use **Copy Diagnostic** in the diagnostic popup. Very long values are still capped (inspect depth 5, strings/arrays capped, 240-char inline preview; dialogs keep up to 20,000 characters per event and 60,000 per line).
+- Inline output is derived from diagnostics, so only the first line of a message is shown inline. In Zed, hover the inline log; in VS Code, hover the source line (or open the Problems panel) for the expanded Markdown dialog with the full output. In VS Code, the copy link is in the hover popup; in Zed, use **Copy Diagnostic** in the diagnostic popup. Very long values are still capped (inspect depth 5, strings/arrays capped, 240-char inline preview; dialogs keep up to 20,000 characters per event and 60,000 per line).
 - VS Code does not currently dispatch hover events to virtual text drawn after a line, so hover the source line itself (not the inline preview) to open the full dialog there.
 - To keep the editor responsive, a run records at most 40 events per line and 5000 events overall; output beyond that is suppressed with a notice.
 - Async output is collected only until the run settles, capped by `timeoutMs` (default 5 s). Timers or requests still pending after that are cancelled.

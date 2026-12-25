@@ -199,13 +199,6 @@ class LspClient {
     this.notify("workspace/didChangeConfiguration", { settings });
   }
 
-  hover(uri, line, character = 0) {
-    return this.request("textDocument/hover", {
-      textDocument: { uri },
-      position: { line, character },
-    });
-  }
-
   /**
    * Wait until a published diagnostics snapshot satisfies `predicate`.
    * Options: timeoutMs, minVersion, afterSeq.

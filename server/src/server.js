@@ -5,14 +5,14 @@
  *
  * Speaks LSP over stdio. Each document is evaluated in its own persistent
  * runner process (see runner-client.js); the resulting events are published
- * as inline hint diagnostics, with full output available on hover.
+ * as inline hint diagnostics, with full output in the diagnostic dialog.
  */
 
 const fs = require("node:fs");
 const path = require("node:path");
 const { fileURLToPath } = require("node:url");
 
-const { hoverMarkdown, messageText } = require("../../shared/dialog");
+const { messageText } = require("../../shared/dialog");
 const { resolveDocumentPath } = require("../../shared/document");
 const {
   PAUSE_POLL_MS,
@@ -574,8 +574,6 @@ class EasyLogServer {
         return this.initialize(params);
       case "shutdown":
         return null;
-      case "textDocument/hover":
-        return this.hover(params);
       default:
         throw Object.assign(new Error(`Method not found: ${method}`), { code: -32601 });
     }
@@ -618,7 +616,6 @@ class EasyLogServer {
           change: 1, // full document sync
           save: { includeText: false },
         },
-        hoverProvider: true,
       },
       serverInfo: { name: SERVER_NAME, version: SERVER_VERSION },
     };
@@ -691,27 +688,6 @@ class EasyLogServer {
     for (const doc of this.docs.values()) {
       this.scheduleRun(doc, Math.min(50, this.config.debounceMs));
     }
-  }
-
-  hover(params) {
-    const position = params && params.position;
-    const textDocument = params && params.textDocument;
-    if (!position || !textDocument || typeof textDocument.uri !== "string") return null;
-    const doc = this.docs.get(textDocument.uri);
-    if (!doc) return null;
-
-    const line = Math.trunc(Number(position.line));
-    if (!Number.isFinite(line)) return null;
-    const detail = doc.lineDetails.get(line);
-    if (!detail) return null;
-
-    return {
-      contents: { kind: "markdown", value: hoverMarkdown(line, detail) },
-      range: {
-        start: { line, character: 0 },
-        end: { line, character: doc.lineLength(line) },
-      },
-    };
   }
 
   disposeAll() {

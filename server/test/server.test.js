@@ -71,10 +71,10 @@ function childPids(pid) {
   }
 }
 
-test("initialize advertises full sync, hover and server info", async (t) => {
+test("initialize advertises full sync and server info", async (t) => {
   const { initResult } = await withClient(t);
   assert.equal(initResult.serverInfo.name, "easylog");
-  assert.equal(initResult.capabilities.hoverProvider, true);
+  assert.equal(initResult.capabilities.hoverProvider, undefined);
   assert.equal(initResult.capabilities.textDocumentSync.openClose, true);
   assert.equal(initResult.capabilities.textDocumentSync.change, 1);
 });
@@ -124,29 +124,13 @@ test("shows values and console output as inline hint diagnostics", async (t) => 
   }
 
   // The diagnostic message is MarkdownContent: inline shows the first line,
-  // while the hover dialog renders the full detail block.
+  // while the diagnostic dialog renders the full detail block.
   const grouped = findDiagnostic(snapshot, 4);
   assert.equal(grouped.rawMessage.kind, "markdown");
   const detailLines = grouped.message.split("\n");
   assert.equal(detailLines[0], "total = 12  │  12");
   assert.ok(detailLines.includes("total = 12"));
   assert.ok(detailLines.includes("12"));
-
-  const hover = await client.hover(uri, 4, 3);
-  assert.ok(hover, "hover returns content for a line with output");
-  assert.equal(hover.contents.kind, "markdown");
-  assert.match(hover.contents.value, /EasyLog/);
-  assert.match(hover.contents.value, /total = 12\n12/);
-  assert.equal(hover.range.start.line, 4);
-  assert.equal(hover.range.start.character, 0);
-  assert.equal(hover.range.end.character, lineLength(source, 4));
-
-  // Hovering a line without any probes/logs returns null.
-  const file2 = path.join(project, "empty-line.js");
-  const uri2 = client.didOpen(file2, "function nothing() {\n  return 1;\n}\n");
-  await client.waitForDiagnostics(uri2, (d) => d.length === 0, { minVersion: 1 });
-  const emptyHover = await client.hover(uri2, 1, 0);
-  assert.equal(emptyHover, null);
 });
 
 test("defaults to console-only output and can opt into value probes", async (t) => {
@@ -170,11 +154,6 @@ test("defaults to console-only output and can opt into value probes", async (t) 
     { minVersion: 1 },
   );
   assert.deepEqual(first.diagnostics.map((diag) => diag.range.start.line), [2, 3]);
-  assert.equal(await client.hover(uri, 0), null, "no automatic probe for declarations");
-  assert.equal(await client.hover(uri, 1), null);
-  assert.equal(await client.hover(uri, 4), null, "no automatic probe for expressions");
-  const logHover = await client.hover(uri, 2);
-  assert.match(logHover.contents.value, /doubled: \[ 2, 4 \]/);
 
   // Opting in at runtime brings the automatic value probes back.
   client.didChangeConfiguration({ showValues: true });
@@ -242,7 +221,7 @@ test("caps inline items and numbers overflow on busy lines", async (t) => {
   );
 });
 
-test("hover dialog shows the full expanded output as Markdown", async (t) => {
+test("diagnostic dialog shows the full expanded output as Markdown", async (t) => {
   const { client, project } = await withClient(t, { initializationOptions: { debounceMs: 30 } });
   const longText = "x".repeat(300);
   const file = path.join(project, "dialog.js");
@@ -260,24 +239,17 @@ test("hover dialog shows the full expanded output as Markdown", async (t) => {
   assert.equal(preview(multiline), "first line ⏎ second line");
   assert.equal(multiline.rawMessage.kind, "markdown");
   assert.match(multiline.message, /```text\nfirst line\nsecond line\n```/);
-  const multilineHover = await client.hover(uri, 0);
-  assert.match(multilineHover.contents.value, /```text\nfirst line\nsecond line\n```/);
 
-  // Long output is truncated inline but complete in the dialog and hover.
+  // Long output is truncated inline but complete in the dialog.
   const long = findDiagnostic(snapshot, 1);
   assert.ok(preview(long).endsWith("…"));
   assert.ok(long.message.includes(longText));
-  const longHover = await client.hover(uri, 1);
-  assert.ok(longHover.contents.value.includes(longText));
 
   // Even when the inline preview caps at 5 items, the dialog lists all of them.
   const capped = findDiagnostic(snapshot, 2);
   assert.match(preview(capped), /… \(\+2 more\)/);
   assert.ok(capped.message.includes("n 6"));
   assert.ok(capped.message.includes("n 7"));
-  const cappedHover = await client.hover(uri, 2);
-  assert.ok(cappedHover.contents.value.includes("n 6"));
-  assert.ok(cappedHover.contents.value.includes("n 7"));
 });
 
 test("dedupes identical inline output on the same line", async (t) => {
@@ -319,9 +291,6 @@ test("supports TypeScript syntax, classes, enums and generics", async (t) => {
     ],
   );
   assert.equal(findDiagnostic(snapshot, 0), undefined, "type-only lines produce no diagnostics");
-  assert.equal(await client.hover(uri, 0, 0), null, "type-only lines have no hover");
-  const hover = await client.hover(uri, 9, 0);
-  assert.match(hover.contents.value, /greeting = 'Hello, Ada!'/);
 });
 
 test("transforms and runs TSX with a JSX runtime", async (t) => {
@@ -390,9 +359,6 @@ test("reports runtime errors as error diagnostics with a range and stack", async
   assert.match(firstLine, /^TypeError: Cannot read properties of null/);
   assert.match(error.message, /boom\.js/);
   assert.ok(!diagnosticText(snapshot).includes("unreachable"), "code after the throw did not run");
-
-  const hover = await client.hover(uri, 3, 0);
-  assert.match(hover.contents.value, /TypeError/);
 });
 
 test("attributes errors to the right line when probes and logs share lines", async (t) => {
@@ -731,7 +697,6 @@ test("toggle task pauses a file, clears output and stops its runner, then resume
   });
   assert.equal(paused.diagnostics.length, 0);
   assert.equal(childPids(client.server.pid).length, 0, "runner stops when paused");
-  assert.equal(await client.hover(uri, 0), null);
 
   // Edits while paused produce no output and do not start a runner.
   client.didChange(uri, "const count = 2;\nconsole.log('edited while paused');\n", 2);
@@ -837,7 +802,6 @@ test("global toggle disables every open file and resumes them together", async (
     afterSeq: firstB.seq,
   });
   assert.equal(childPids(client.server.pid).length, 0, "all runners stop when disabled");
-  assert.equal(await client.hover(uriA, 0), null);
 
   // Edits while globally disabled are silent and do not start a runner.
   client.didChange(uriA, "console.log('edited while disabled');\n", 2);
@@ -873,7 +837,6 @@ test("skips .d.ts declaration files", async (t) => {
   const uri = client.didOpen(file, "declare const x: number;\nexport {};\n");
   const snapshot = await client.waitForDiagnostics(uri, (diags) => diags.length === 0, { minVersion: 1 });
   assert.equal(snapshot.diagnostics.length, 0);
-  assert.equal(await client.hover(uri, 0, 0), null);
 });
 
 test("clears diagnostics when the document closes and shuts down cleanly", async (t) => {
@@ -888,7 +851,6 @@ test("clears diagnostics when the document closes and shuts down cleanly", async
     afterSeq: snapshot.seq,
   });
   assert.equal(cleared.diagnostics.length, 0);
-  assert.equal(await client.hover(uri, 0, 0), null);
 
   await client.stop();
   const exit = await client.exitPromise;
