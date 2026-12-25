@@ -1,4 +1,4 @@
-import { diagnosticMessage, toMarkdownCodeBlock } from "../../shared/dialog";
+import { diagnosticMessage, dialogTooltipMarkdown, mergeDataTypes } from "../../shared/dialog";
 import type { DialogLanguage, DiagnosticMarkup } from "../../shared/dialog";
 import { capText, logPrefix } from "./format";
 
@@ -16,6 +16,7 @@ export interface DiagnosticEvent {
   method?: string;
   name?: string;
   textLanguage?: string;
+  dataType?: string;
 }
 
 export interface DiagnosticDocument {
@@ -43,6 +44,7 @@ export interface LspDiagnostic {
   source: string;
   code: string;
   message: DiagnosticMarkup;
+  data?: { dataType?: string };
 }
 
 export interface InlayHint {
@@ -139,13 +141,14 @@ function buildInlayHint(
   previewLine: string,
   detail: string,
   language: DialogLanguage,
+  dataType: string | undefined,
 ): InlayHint {
   return {
     position: { line: lineNumber, character: doc.lineLength(lineNumber) },
     label: previewLine,
     // The hint label is already the compact inline preview, so the dialog
-    // contains only the full, pretty-printed block to avoid showing it twice.
-    tooltip: { kind: "markdown", value: toMarkdownCodeBlock(detail, language) },
+    // contains only the header type and full, pretty-printed block.
+    tooltip: { kind: "markdown", value: dialogTooltipMarkdown(detail, language, dataType) },
     paddingLeft: true,
     paddingRight: false,
   };
@@ -156,7 +159,7 @@ function buildLine(
   lineNumber: number,
   events: DiagnosticEvent[],
   inlineHints: boolean,
-): { diagnostics: LspDiagnostic[]; hints: InlayHint[]; detail: string } | null {
+): { diagnostics: LspDiagnostic[]; hints: InlayHint[]; detail: string; dataType?: string } | null {
   const errors: DiagnosticEvent[] = [];
   const infoEvents: DiagnosticEvent[] = [];
   for (const event of events) {
@@ -198,6 +201,9 @@ function buildLine(
     MAX_DETAIL_LENGTH,
     "\n… more output truncated",
   );
+  let dataType: string | undefined;
+  for (const error of errors) dataType = mergeDataTypes(dataType, error.dataType);
+  for (const item of items) dataType = mergeDataTypes(dataType, item.event.dataType);
   const message = diagnosticMessage(previewLine, detail, language);
 
   // Error lines stay diagnostics so they keep their red range and copy
@@ -213,9 +219,12 @@ function buildLine(
       source: "EasyLog",
       code: "easylog-error",
       message,
+      ...(dataType ? { data: { dataType } } : {}),
     });
   } else if (inlineHints) {
-    hints.push(buildInlayHint(doc, lineNumber, previewLine, detail || previewLine, language));
+    hints.push(
+      buildInlayHint(doc, lineNumber, previewLine, detail || previewLine, language, dataType),
+    );
   } else {
     diagnostics.push({
       range: {
@@ -226,9 +235,10 @@ function buildLine(
       source: "EasyLog",
       code: "easylog-value",
       message,
+      ...(dataType ? { data: { dataType } } : {}),
     });
   }
-  return { diagnostics, hints, detail: detail || previewLine };
+  return { diagnostics, hints, detail: detail || previewLine, dataType };
 }
 
 /**

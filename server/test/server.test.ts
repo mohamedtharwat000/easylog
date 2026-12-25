@@ -153,16 +153,37 @@ test("inlay-hint presentation exposes value output as hoverable hints with Markd
     assert.equal(hint.paddingLeft, true);
     assert.equal(hint.paddingRight, false);
     assert.equal(hint.tooltip.kind, "markdown");
-    assert.match(hint.tooltip.value, /^```(?:text|json|js)\n/);
     assert.ok(
-      !hint.tooltip.value.startsWith(hint.label),
+      hint.tooltip.value.startsWith("**EasyLog** · `[object "),
+      "tooltip header shows Object.prototype.toString type",
+    );
+    assert.ok(
+      !hint.tooltip.value.includes(`\`${hint.label}\``),
       "tooltip does not repeat the inline preview",
+    );
+  }
+
+  const types = [
+    "[object Number]",
+    "[object String] · [object Number]",
+    "[object Array]",
+    "[object String] · [object Array]",
+  ];
+  for (let line = 0; line < 4; line += 1) {
+    const hint = hints.find((item) => item.position.line === line);
+    assert.ok(hint);
+    assert.ok(
+      hint.tooltip.value.startsWith(`**EasyLog** · \`${types[line]}\`\n\n\`\`\``),
+      `line ${line} header type: ${hint.tooltip.value}`,
     );
   }
 
   const doubledHint = hints.find((item) => item.position.line === 2);
   assert.ok(doubledHint, "doubled hint is present");
-  assert.equal(doubledHint.tooltip.value, "```json\ndoubled = [\n  2,\n  4,\n  6\n]\n```");
+  assert.equal(
+    doubledHint.tooltip.value,
+    "**EasyLog** · `[object Array]`\n\n```json\ndoubled = [\n  2,\n  4,\n  6\n]\n```",
+  );
 
   // A range-limited request returns only hints in that line range.
   const scoped = await client.inlayHints(uri, {
@@ -250,6 +271,27 @@ test("shows values and console output as inline hint diagnostics", async (t) => 
   assert.equal(detailLines[0], "total = 12  │  12");
   assert.ok(detailLines.includes("total = 12"));
   assert.ok(detailLines.includes("12"));
+});
+
+test("dialog headers report Object.prototype.toString types for logged values", async (t) => {
+  const { client, project } = await withClient(t, { initializationOptions: { debounceMs: 30 } });
+  const file = path.join(project, "types.js");
+  const source = [
+    "console.log([1, 2, 3]);",
+    "console.log(new Map());",
+    "console.log(new Date(0));",
+    "console.log(null, 7n);",
+    'class Tagged { get [Symbol.toStringTag]() { return "Custom"; } }',
+    "console.log(new Tagged());",
+  ].join("\n");
+  const uri = client.didOpen(file, source);
+
+  const snapshot = await client.waitForDiagnostics(uri, (diags) => diags.length === 5);
+  assert.equal(requireDiagnostic(snapshot, 0).data?.dataType, "[object Array]");
+  assert.equal(requireDiagnostic(snapshot, 1).data?.dataType, "[object Map]");
+  assert.equal(requireDiagnostic(snapshot, 2).data?.dataType, "[object Date]");
+  assert.equal(requireDiagnostic(snapshot, 3).data?.dataType, "[object Null] · [object BigInt]");
+  assert.equal(requireDiagnostic(snapshot, 5).data?.dataType, "[object Custom]");
 });
 
 test("defaults to console-only output and can opt into value probes", async (t) => {

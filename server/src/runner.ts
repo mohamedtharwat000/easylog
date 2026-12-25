@@ -6,6 +6,7 @@ import Module from "node:module";
 import { pathToFileURL } from "node:url";
 
 import type { DialogLanguage } from "../../shared/dialog";
+import { mergeDataTypes } from "../../shared/dialog";
 import { EasyLogSyntaxError, transformMain, transformModule } from "./instrument";
 import {
   capText,
@@ -73,6 +74,7 @@ interface RunEvent {
   method?: string;
   name?: string;
   textLanguage?: DialogLanguage;
+  dataType?: string;
 }
 
 interface QueueEventInput {
@@ -86,6 +88,7 @@ interface QueueEventInput {
   method?: string;
   name?: string;
   textLanguage?: DialogLanguage;
+  dataType?: string;
 }
 
 interface Run {
@@ -363,6 +366,18 @@ function reportError(run: Run, error: unknown): void {
   });
 }
 
+function valueTypeOf(value: unknown): string {
+  try {
+    return Object.prototype.toString.call(value);
+  } catch {
+    return "[object Unknown]";
+  }
+}
+
+function describeValueTypes(values: unknown[]): string | undefined {
+  return mergeDataTypes(...values.map(valueTypeOf));
+}
+
 function emitLog(
   run: Run,
   method: string,
@@ -376,6 +391,7 @@ function emitLog(
   // console.log calls) is not attributed to lines in the active document.
   if (run.moduleDepth > 0) return;
 
+  const dataType = describeValueTypes(args);
   let raw: string;
   let expanded: FormattedValue;
   try {
@@ -418,6 +434,7 @@ function emitLog(
     preview: prefix + display,
     text: detail,
     textLanguage: detailLanguage,
+    dataType,
   });
 }
 
@@ -437,6 +454,7 @@ function emitValue(run: Run, line: number, column: number, name: string, value: 
     preview,
     text: expanded.text,
     textLanguage: expanded.language,
+    dataType: valueTypeOf(value),
   });
 }
 

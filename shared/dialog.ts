@@ -32,6 +32,43 @@ export function toMarkdownCodeBlock(text: unknown, language: unknown = "text"): 
   return `${fence}${normalizeLanguage(language)}\n${text}\n${fence}`;
 }
 
+function inlineCode(text: string): string {
+  const runs = text.match(/`+/g) || [];
+  const longest = runs.reduce((max, run) => Math.max(max, run.length), 0);
+  const fence = "`".repeat(longest + 1);
+  return fence.length === 1 ? `${fence}${text}${fence}` : `${fence} ${text} ${fence}`;
+}
+
+function normalizeHeaderType(dataType: unknown): string | null {
+  if (typeof dataType !== "string") return null;
+  const text = dataType.replace(/\s*\n\s*/g, " ").trim();
+  return text.length > 0 ? text : null;
+}
+
+/** Merge unique `Object.prototype.toString` types for a line's dialog header. */
+export function mergeDataTypes(...values: unknown[]): string | undefined {
+  const types: string[] = [];
+  for (const value of values) {
+    if (typeof value !== "string") continue;
+    for (const raw of value.split(" · ")) {
+      const part = raw.trim();
+      if (part && !types.includes(part)) types.push(part);
+    }
+  }
+  return types.length > 0 ? types.join(" · ") : undefined;
+}
+
+/** Inlay hint dialog: header with the data type plus the full fenced block. */
+export function dialogTooltipMarkdown(
+  detail: string,
+  language: unknown = "text",
+  dataType?: unknown,
+): string {
+  const block = toMarkdownCodeBlock(detail, language);
+  const type = normalizeHeaderType(dataType);
+  return type ? `**EasyLog** · ${inlineCode(type)}\n\n${block}` : block;
+}
+
 /** Plain text of a diagnostic message (string or MarkupContent). */
 export function messageText(message: unknown): string {
   if (typeof message === "string") return message;
@@ -98,9 +135,12 @@ export function hoverMarkdown(
   detail: string,
   action: HoverAction | null | undefined,
   language: unknown = "text",
+  dataType?: unknown,
 ): string {
+  const type = normalizeHeaderType(dataType);
+  const typePart = type ? ` · ${inlineCode(type)}` : "";
   const title = action
-    ? `**EasyLog** · line ${line + 1} · [${action.label}](${action.href})`
-    : `**EasyLog** · line ${line + 1}`;
+    ? `**EasyLog** · line ${line + 1}${typePart} · [${action.label}](${action.href})`
+    : `**EasyLog** · line ${line + 1}${typePart}`;
   return `${title}\n\n${toMarkdownCodeBlock(detail, language)}`;
 }

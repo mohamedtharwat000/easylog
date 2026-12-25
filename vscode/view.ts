@@ -1,6 +1,6 @@
 import * as vscode from "vscode";
 
-import { hoverMarkdown, mergeLanguage, parseDiagnosticMessage } from "../shared/dialog";
+import { hoverMarkdown, mergeDataTypes, mergeLanguage, parseDiagnosticMessage } from "../shared/dialog";
 import type { DialogLanguage } from "../shared/dialog";
 
 export const COPY_COMMAND = "easylog.copyOutput";
@@ -30,6 +30,7 @@ interface RawDiagnostic {
   severity?: unknown;
   source?: unknown;
   code?: unknown;
+  data?: unknown;
 }
 
 interface LineEntry {
@@ -37,6 +38,14 @@ interface LineEntry {
   detail: string;
   language: DialogLanguage;
   isError: boolean;
+  dataType?: string;
+}
+
+function rawDataType(diagnostic: RawDiagnostic): string | undefined {
+  const data = diagnostic.data;
+  if (!data || typeof data !== "object" || !("dataType" in data)) return undefined;
+  const value = (data as { dataType?: unknown }).dataType;
+  return typeof value === "string" && value.length > 0 ? value : undefined;
 }
 
 function clampPosition(
@@ -89,6 +98,7 @@ function convertDiagnostics(
     const range = toRange(document, diagnostic.range);
     const { preview, detail, language } = parseDiagnosticMessage(diagnostic.message);
     const fullText = detail || preview;
+    const dataType = rawDataType(diagnostic);
     const severity =
       (typeof diagnostic.severity === "number" ? LSP_SEVERITY[diagnostic.severity] : undefined) ??
       vscode.DiagnosticSeverity.Hint;
@@ -106,6 +116,7 @@ function convertDiagnostics(
       existing.preview += `  │  ${preview}`;
       existing.detail += `\n${fullText}`;
       existing.language = mergeLanguage(existing.language, language);
+      existing.dataType = mergeDataTypes(existing.dataType, dataType);
       existing.isError = existing.isError || severity === vscode.DiagnosticSeverity.Error;
     } else {
       lines.set(line, {
@@ -113,6 +124,7 @@ function convertDiagnostics(
         detail: fullText,
         language,
         isError: severity === vscode.DiagnosticSeverity.Error,
+        dataType,
       });
     }
   }
@@ -209,6 +221,7 @@ export class EasyLogView {
           href: `command:${COPY_COMMAND}?${args}`,
         },
         entry.language,
+        entry.dataType,
       ),
     );
     markdown.isTrusted = { enabledCommands: [COPY_COMMAND] };

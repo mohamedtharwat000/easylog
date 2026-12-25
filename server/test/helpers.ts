@@ -24,6 +24,7 @@ export interface RawLspDiagnostic {
   source?: string;
   code?: string | number;
   message: unknown;
+  data?: { dataType?: string };
 }
 
 export interface LspDiagnostic {
@@ -33,6 +34,7 @@ export interface LspDiagnostic {
   code?: string | number;
   message: string;
   rawMessage: unknown;
+  data?: { dataType?: string };
 }
 
 export interface DiagnosticSnapshot {

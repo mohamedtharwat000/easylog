@@ -90,6 +90,7 @@ async function testLiveOutputHoverAndCopy(): Promise<void> {
   assert.ok(
     structuredTexts.some(
       (text) =>
+        text.includes("**EasyLog** · line 2 · `[object String] · [object Array]`") &&
         text.includes("```js\ndoubled: [\n  2,\n  4,\n  6\n]\n```") &&
         text.includes("[Copy full output](command:easylog.copyOutput?"),
     ),
@@ -107,7 +108,7 @@ async function testLiveOutputHoverAndCopy(): Promise<void> {
   assert.ok(
     hoverTexts.some(
       (text) =>
-        text.includes("**EasyLog** · line 3") &&
+        text.includes("**EasyLog** · line 3 · `[object String]`") &&
         text.includes("```text\nmulti\nline\n```") &&
         text.includes("[Copy full output](command:easylog.copyOutput?"),
     ),
