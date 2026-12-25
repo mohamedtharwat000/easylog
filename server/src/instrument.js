@@ -19,7 +19,7 @@ const CONSOLE_CALL_METHODS = new Set([
   "trace",
 ]);
 
-class QuokkaSyntaxError extends Error {
+class EasyLogSyntaxError extends Error {
   constructor(error, filename) {
     const rawMessage = error && error.message ? String(error.message) : String(error);
     const lines = rawMessage.split("\n");
@@ -81,7 +81,7 @@ function parse(code, filename, sourceType) {
     });
   } catch (error) {
     if (error && (error.code === "BABEL_PARSE_ERROR" || error instanceof SyntaxError)) {
-      throw new QuokkaSyntaxError(error, filename);
+      throw new EasyLogSyntaxError(error, filename);
     }
     throw error;
   }
@@ -126,7 +126,7 @@ function isStatementContainer(path) {
 }
 
 function markProbe(node) {
-  node.__quokkaProbe = true;
+  node.__easylogProbe = true;
   return node;
 }
 
@@ -166,7 +166,7 @@ function instrumentAst(code, filename) {
     ExpressionStatement(path) {
       const statement = path.node;
       const expr = statement.expression;
-      if (!expr || expr.__quokkaProbe) return;
+      if (!expr || expr.__easylogProbe) return;
 
       const start = expr.loc && expr.loc.start ? expr.loc.start : statement.loc && statement.loc.start;
       if (!start) return;
@@ -176,7 +176,7 @@ function instrumentAst(code, filename) {
       const method = isConsoleCall(expr);
       if (method) {
         const helper = markProbe(
-          t.callExpression(t.identifier("__quokka_log"), [
+          t.callExpression(t.identifier("__easylog_log"), [
             t.stringLiteral(method),
             t.numericLiteral(line),
             t.numericLiteral(column),
@@ -193,7 +193,7 @@ function instrumentAst(code, filename) {
       if (isIgnoredValueExpression(expr)) return;
 
       const helper = markProbe(
-        t.callExpression(t.identifier("__quokka_value"), [
+        t.callExpression(t.identifier("__easylog_value"), [
           t.numericLiteral(line),
           t.numericLiteral(column),
           t.stringLiteral(""),
@@ -236,7 +236,7 @@ function instrumentAst(code, filename) {
       const probes = [];
       for (const name of names) {
         const call = markProbe(
-          t.callExpression(t.identifier("__quokka_value"), [
+          t.callExpression(t.identifier("__easylog_value"), [
             t.numericLiteral(line),
             t.numericLiteral(column),
             t.stringLiteral(name),
@@ -339,7 +339,7 @@ function finishTransform(code, filename) {
     return result && result.code ? result.code : code;
   } catch (error) {
     if (error && (error.code === "BABEL_PARSE_ERROR" || error instanceof SyntaxError)) {
-      throw new QuokkaSyntaxError(error, filename);
+      throw new EasyLogSyntaxError(error, filename);
     }
     throw error;
   }
@@ -382,7 +382,7 @@ function transformModule(code, filename) {
 }
 
 module.exports = {
-  QuokkaSyntaxError,
+  EasyLogSyntaxError,
   fileKind,
   mainSourceType,
   transformMain,

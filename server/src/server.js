@@ -1,7 +1,7 @@
 "use strict";
 
 /**
- * Quokka for Zed — language server.
+ * EasyLog — language server.
  *
  * Speaks LSP over stdio. Evaluates JavaScript/TypeScript documents in a
  * persistent runner child process (spawned once per document), collects value
@@ -20,7 +20,7 @@ const util = require("node:util");
 
 const { capText } = require("./format");
 
-const SERVER_NAME = "quokka-zed";
+const SERVER_NAME = "easylog";
 const SERVER_VERSION = "0.1.0";
 
 const MAX_INLINE_ITEMS = 5;
@@ -41,20 +41,20 @@ const DEFAULT_CONFIG = Object.freeze({
 // Node.js process (with Babel loaded), so keeping them alive for every open
 // file in a project gets expensive; the next edit starts a fresh one.
 const RUNNER_IDLE_MS = (() => {
-  const raw = Number(process.env.QUOKKA_ZED_RUNNER_IDLE_MS);
+  const raw = Number(process.env.EASYLOG_RUNNER_IDLE_MS);
   return Number.isFinite(raw) && raw > 0 ? raw : 30000;
 })();
 
-// Per-file pause markers are created/removed by `bin/quokka-toggle` (run from
+// Per-file pause markers are created/removed by `bin/easylog-toggle` (run from
 // a Zed task). While a document's marker exists its inline output is cleared
 // and nothing runs; removing the marker resumes it. Markers live outside Zed
 // so a paused file stays paused across editor restarts.
 const PAUSE_DIR = (() => {
-  const raw = process.env.QUOKKA_ZED_PAUSE_DIR;
-  return raw && raw.trim() ? raw.trim() : path.join(os.homedir(), ".quokka-zed", "paused");
+  const raw = process.env.EASYLOG_PAUSE_DIR;
+  return raw && raw.trim() ? raw.trim() : path.join(os.homedir(), ".easylog", "paused");
 })();
 const PAUSE_POLL_MS = (() => {
-  const raw = Number(process.env.QUOKKA_ZED_PAUSE_POLL_MS);
+  const raw = Number(process.env.EASYLOG_PAUSE_POLL_MS);
   return Number.isFinite(raw) && raw > 0 ? raw : 150;
 })();
 
@@ -62,7 +62,7 @@ function pausePathCandidates(filename) {
   const resolved = path.resolve(filename);
   const candidates = new Set([resolved]);
   try {
-    // Same canonical form as bin/quokka-toggle: real parent folder + name.
+    // Same canonical form as bin/easylog-toggle: real parent folder + name.
     candidates.add(path.join(fs.realpathSync(path.dirname(resolved)), path.basename(resolved)));
   } catch (error) {
     // Directory unavailable (e.g. file not on disk yet); keep the resolved path.
@@ -82,8 +82,8 @@ function isPausedOnDisk(filename) {
   return false;
 }
 
-const RUNNER_PATH = fs.existsSync(path.join(__dirname, "runner.cjs"))
-  ? path.join(__dirname, "runner.cjs")
+const RUNNER_PATH = fs.existsSync(path.join(__dirname, "easylog-runner.cjs"))
+  ? path.join(__dirname, "easylog-runner.cjs")
   : path.join(__dirname, "runner.js");
 
 // ---------------------------------------------------------------------------
@@ -92,7 +92,7 @@ const RUNNER_PATH = fs.existsSync(path.join(__dirname, "runner.cjs"))
 
 function log(...args) {
   try {
-    process.stderr.write(`[quokka-zed] ${util.format(...args)}\n`);
+    process.stderr.write(`[easylog] ${util.format(...args)}\n`);
   } catch (error) {
     // Ignore logging failures.
   }
@@ -100,9 +100,9 @@ function log(...args) {
 
 // Optional file logging for troubleshooting inside Zed, where the language
 // server's stderr is not easy to see. Enable by setting the environment
-// variable `QUOKKA_ZED_DEBUG_LOG` to a writable file path, e.g. through
-// `lsp.quokka-zed.binary.env` in Zed's settings.
-const DEBUG_LOG_FILE = process.env.QUOKKA_ZED_DEBUG_LOG || "";
+// variable `EASYLOG_DEBUG_LOG` to a writable file path, e.g. through
+// `lsp.easylog.binary.env` in Zed's settings.
+const DEBUG_LOG_FILE = process.env.EASYLOG_DEBUG_LOG || "";
 
 function debugLog(...args) {
   if (!DEBUG_LOG_FILE) return;
@@ -205,8 +205,8 @@ function unwrapSettings(raw) {
   if (raw[SERVER_NAME] && typeof raw[SERVER_NAME] === "object" && !Array.isArray(raw[SERVER_NAME])) {
     return raw[SERVER_NAME];
   }
-  if (raw.quokkaZed && typeof raw.quokkaZed === "object" && !Array.isArray(raw.quokkaZed)) {
-    return raw.quokkaZed;
+  if (raw.easyLog && typeof raw.easyLog === "object" && !Array.isArray(raw.easyLog)) {
+    return raw.easyLog;
   }
   return raw;
 }
@@ -395,7 +395,7 @@ class RunnerClient {
     if (child.stdout) {
       child.stdout.on("data", (chunk) => {
         try {
-          process.stderr.write(`[quokka-runner] ${chunk}`);
+          process.stderr.write(`[easylog-runner] ${chunk}`);
         } catch (error) {
           // Ignore.
         }
@@ -404,7 +404,7 @@ class RunnerClient {
     if (child.stderr) {
       child.stderr.on("data", (chunk) => {
         try {
-          process.stderr.write(`[quokka-runner] ${chunk}`);
+          process.stderr.write(`[easylog-runner] ${chunk}`);
         } catch (error) {
           // Ignore.
         }
@@ -500,7 +500,7 @@ class RunnerClient {
       child.send({ ...message, type: "run" });
     } catch (error) {
       log("failed to send run to runner:", error && error.message);
-      this.server.onRunnerCrash(run, "Unable to start the Quokka runner process.");
+      this.server.onRunnerCrash(run, "Unable to start the EasyLog runner process.");
       return;
     }
 
@@ -579,7 +579,7 @@ class RunnerClient {
     this.currentRun = null;
     if (run.stale) return;
     const reason = signal ? `signal ${signal}` : `exit code ${code}`;
-    this.server.onRunnerCrash(run, `Quokka runner stopped unexpectedly (${reason}).`);
+    this.server.onRunnerCrash(run, `EasyLog runner stopped unexpectedly (${reason}).`);
   }
 }
 
@@ -603,7 +603,7 @@ function formatEventDetail(event) {
     return `[${method}] ${event.text ?? event.preview ?? ""}`;
   }
   if (event.kind === "info") {
-    return `[Quokka] ${event.text ?? event.preview ?? ""}`;
+    return `[EasyLog] ${event.text ?? event.preview ?? ""}`;
   }
   return String(event.text ?? event.preview ?? "");
 }
@@ -693,8 +693,8 @@ function buildDiagnostics(doc, run) {
       diagnostics.push({
         range: buildErrorRange(lines, errors[0]),
         severity: 1,
-        source: "Quokka",
-        code: "quokka-error",
+        source: "EasyLog",
+        code: "easylog-error",
         message,
       });
     } else {
@@ -704,8 +704,8 @@ function buildDiagnostics(doc, run) {
           end: { line: lineNumber, character: lineLength },
         },
         severity: 4,
-        source: "Quokka",
-        code: "quokka-value",
+        source: "EasyLog",
+        code: "easylog-value",
         message,
       });
     }
@@ -750,7 +750,7 @@ function workspaceRootFromInitialize(params) {
   return process.cwd();
 }
 
-class QuokkaServer {
+class EasyLogServer {
   constructor(connection) {
     this.conn = connection;
     this.docs = new Map();
@@ -1016,7 +1016,7 @@ class QuokkaServer {
     const duration = timeoutMs >= 1000 ? `${timeoutMs / 1000}s` : `${timeoutMs}ms`;
     const preview = `Execution timed out after ${duration} — possible infinite loop or blocking code`;
     const text =
-      `Quokka stopped this run after ${duration} because the code did not yield back to the runner. ` +
+      `EasyLog stopped this run after ${duration} because the code did not yield back to the runner. ` +
       `This usually means an infinite loop or a long synchronous task. ` +
       `You can raise the limit with the "syncTimeoutMs" setting or remove the blocking code.`;
     this.appendInfoError(run, preview, text);
@@ -1031,7 +1031,7 @@ class QuokkaServer {
     }
     run.settled = true;
     run.topLevelSettled = true;
-    const preview = "Quokka runner stopped unexpectedly";
+    const preview = "EasyLog runner stopped unexpectedly";
     const text = `${preview}: ${reason}`;
     this.appendInfoError(run, preview, text);
     this.republish(run);
@@ -1243,7 +1243,7 @@ class QuokkaServer {
 // ---------------------------------------------------------------------------
 
 const connection = new LspConnection(process.stdin, process.stdout);
-const server = new QuokkaServer(connection);
+const server = new EasyLogServer(connection);
 
 function shutdown() {
   server.disposeAll();
@@ -1281,4 +1281,4 @@ log(`server starting (node ${process.version}, runner ${RUNNER_PATH})`);
 debugLog(`server starting pid ${process.pid} (node ${process.version}, runner ${RUNNER_PATH})`);
 
 // Expose for in-process tests.
-module.exports = { QuokkaServer, LspConnection, buildDiagnostics, mergeConfig, DEFAULT_CONFIG };
+module.exports = { EasyLogServer, LspConnection, buildDiagnostics, mergeConfig, DEFAULT_CONFIG };

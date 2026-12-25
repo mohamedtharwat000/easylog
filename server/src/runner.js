@@ -6,7 +6,7 @@ const vm = require("node:vm");
 const util = require("node:util");
 const Module = require("node:module");
 
-const { QuokkaSyntaxError, transformMain, transformModule } = require("./instrument");
+const { EasyLogSyntaxError, transformMain, transformModule } = require("./instrument");
 const {
   capText,
   formatConsoleArgs,
@@ -163,8 +163,8 @@ function queueEvent(run, event) {
           kind: "info",
           line: 0,
           column: 0,
-          preview: "Quokka: too much output — remaining output was suppressed",
-          text: `Quokka stopped recording output after ${MAX_EVENTS_PER_RUN} entries to keep the editor responsive. Remaining output was suppressed.`,
+          preview: "EasyLog: too much output — remaining output was suppressed",
+          text: `EasyLog stopped recording output after ${MAX_EVENTS_PER_RUN} entries to keep the editor responsive. Remaining output was suppressed.`,
         });
       }
       return;
@@ -452,12 +452,12 @@ function createProcessProxy(run) {
       if (property === "stderr") return stderr;
       if (property === "exit" || property === "reallyExit" || property === "abort") {
         return () => {
-          throw new Error(`process.${String(property)}() is disabled in Quokka.`);
+          throw new Error(`process.${String(property)}() is disabled in EasyLog.`);
         };
       }
       if (property === "chdir") {
         return () => {
-          throw new Error("process.chdir() is disabled in Quokka.");
+          throw new Error("process.chdir() is disabled in EasyLog.");
         };
       }
       if (property === "mainModule") return run.mainModule;
@@ -485,7 +485,7 @@ function removeTimer(run, handle, clearNative = true) {
 }
 
 function makeTimer(run, kind) {
-  return function quokkaTimer(callback, delay, ...args) {
+  return function easylogTimer(callback, delay, ...args) {
     if (typeof callback !== "function") {
       throw new TypeError(`The "callback" argument must be of type function. Received ${typeof callback}`);
     }
@@ -558,12 +558,12 @@ function clearTimer(run, handle, kind) {
 }
 
 function makeFetch(run) {
-  return function quokkaFetch(input, init) {
+  return function easylogFetch(input, init) {
     if (!nativeFetch) {
       return Promise.reject(new Error("fetch() is not available in this Node runtime"));
     }
     if (run.cancelled || run.finished) {
-      return Promise.reject(new Error("Quokka run is no longer active"));
+      return Promise.reject(new Error("EasyLog run is no longer active"));
     }
 
     const controller = new AbortController();
@@ -666,7 +666,7 @@ function createRequireFor(filename) {
   try {
     return Module.createRequire(filename);
   } catch (error) {
-    return Module.createRequire(path.join(process.cwd(), "__quokka_entry__.js"));
+    return Module.createRequire(path.join(process.cwd(), "__easylog_entry__.js"));
   }
 }
 
@@ -743,7 +743,7 @@ function resolveLocalFile(request, fromFile) {
 function makeRequire(run, fromFile) {
   const hostRequire = createRequireFor(fromFile);
 
-  const quokkaRequire = (request) => {
+  const easylogRequire = (request) => {
     if (typeof request !== "string") {
       throw new TypeError("The \"id\" argument must be of type string.");
     }
@@ -780,17 +780,17 @@ function makeRequire(run, fromFile) {
     return executeLocalModule(run, resolved);
   };
 
-  quokkaRequire.resolve = (request, options) => {
+  easylogRequire.resolve = (request, options) => {
     if (typeof request === "string" && (request.startsWith(".") || path.isAbsolute(request))) {
       const resolved = resolveLocalFile(request, fromFile);
       if (resolved) return resolved;
     }
     return hostRequire.resolve(request, options);
   };
-  quokkaRequire.cache = run.moduleCache;
-  quokkaRequire.main = run.mainModule;
-  quokkaRequire.extensions = hostRequire.extensions;
-  return quokkaRequire;
+  easylogRequire.cache = run.moduleCache;
+  easylogRequire.main = run.mainModule;
+  easylogRequire.extensions = hostRequire.extensions;
+  return easylogRequire;
 }
 
 function createSandbox(run) {
@@ -804,10 +804,10 @@ function createSandbox(run) {
   };
   run.mainModule = mainModule;
 
-  sandbox.__quokka_log = (method, line, column, ...args) => {
+  sandbox.__easylog_log = (method, line, column, ...args) => {
     emitLog(run, String(method), Number(line), Number(column), args);
   };
-  sandbox.__quokka_value = (line, column, name, value) => {
+  sandbox.__easylog_value = (line, column, name, value) => {
     emitValue(run, Number(line), Number(column), String(name || ""), value);
   };
 
@@ -866,7 +866,7 @@ function createSandbox(run) {
 
   sandbox.global = sandbox;
   sandbox.self = sandbox;
-  return vm.createContext(sandbox, { name: `quokka:${path.basename(run.filename)}` });
+  return vm.createContext(sandbox, { name: `easylog:${path.basename(run.filename)}` });
 }
 
 function clearRunResources(run) {
@@ -877,7 +877,7 @@ function clearRunResources(run) {
 
   for (const item of Array.from(run.fetches)) {
     try {
-      item.controller.abort(new Error("Quokka run finished"));
+      item.controller.abort(new Error("EasyLog run finished"));
     } catch (error) {
       // Ignore abort errors.
     }
@@ -923,7 +923,7 @@ function startTopLevelDeadline(run) {
       endColumn: 1,
       preview: `Execution timed out after ${duration} — top-level code did not finish`,
       text:
-        `Quokka stopped this run after ${duration} because top-level code (including any top-level await) did not finish. ` +
+        `EasyLog stopped this run after ${duration} because top-level code (including any top-level await) did not finish. ` +
         `Pending timers and requests were cancelled. Raise the limit with the "timeoutMs" setting if your code needs longer.`,
     });
     run.topLevelDone = true;
@@ -957,8 +957,8 @@ function startAsyncDeadline(run) {
       kind: "info",
       line: 0,
       column: 0,
-      preview: `Quokka stopped waiting after ${duration} — background tasks were still running`,
-      text: `Quokka stopped waiting after ${duration}. Background timers and requests started by this file were cancelled.`,
+      preview: `EasyLog stopped waiting after ${duration} — background tasks were still running`,
+      text: `EasyLog stopped waiting after ${duration}. Background timers and requests started by this file were cancelled.`,
     });
     finishRun(run);
   }, timeout);
@@ -1017,7 +1017,7 @@ function runMain(run, source) {
   try {
     compiled = transformMain(source, run.filename, { showValues: run.showValues });
   } catch (error) {
-    if (error instanceof QuokkaSyntaxError) reportSyntaxError(run, error);
+    if (error instanceof EasyLogSyntaxError) reportSyntaxError(run, error);
     else reportError(run, error);
     run.topLevelDone = true;
     flushEvents(run);
@@ -1057,7 +1057,7 @@ function startRun(message) {
     id: message.id,
     filename: typeof message.filename === "string" && message.filename.length > 0
       ? message.filename
-      : path.join(process.cwd(), "__quokka_scratch__.js"),
+      : path.join(process.cwd(), "__easylog_scratch__.js"),
     showValues: message.showValues === true,
     asyncTimeoutMs: Number.isFinite(Number(message.asyncTimeoutMs))
       ? Math.max(50, Number(message.asyncTimeoutMs))
@@ -1132,7 +1132,7 @@ process.on("uncaughtException", (error) => {
     return;
   }
   try {
-    process.stderr.write(`[quokka-runner] uncaught exception: ${error && error.stack ? error.stack : String(error)}\n`);
+    process.stderr.write(`[easylog-runner] uncaught exception: ${error && error.stack ? error.stack : String(error)}\n`);
   } catch (writeError) {
     // Nothing else we can do here.
   }

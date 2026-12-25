@@ -4,7 +4,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 
 const {
-  QuokkaSyntaxError,
+  EasyLogSyntaxError,
   transformMain: transformMainRaw,
   transformModule,
 } = require("../src/instrument");
@@ -35,12 +35,12 @@ test("instruments variable declarations and console calls", () => {
   const { code } = transformMain(source, JS_FILE);
   const compact = flat(code);
 
-  assert.match(compact, /__quokka_value\(0,0,"a",a\)/);
-  assert.match(compact, /__quokka_value\(1,0,"b",b\)/);
-  assert.match(compact, /__quokka_log\("log",2,0,"a is",a\)/);
-  assert.match(compact, /__quokka_value\(3,0,"",a\+b\.length\)/);
+  assert.match(compact, /__easylog_value\(0,0,"a",a\)/);
+  assert.match(compact, /__easylog_value\(1,0,"b",b\)/);
+  assert.match(compact, /__easylog_log\("log",2,0,"a is",a\)/);
+  assert.match(compact, /__easylog_value\(3,0,"",a\+b\.length\)/);
   // Timer calls are side-effect calls; they must not gain a value probe.
-  assert.doesNotMatch(compact, /__quokka_value\(4,0,"",setTimeout/);
+  assert.doesNotMatch(compact, /__easylog_value\(4,0,"",setTimeout/);
   assert.match(compact, /setTimeout\(/);
 });
 
@@ -60,10 +60,10 @@ test("skips probes in for-loop heads and single-statement blocks", () => {
   const { code } = transformMain(source, JS_FILE);
   const compact = flat(code);
 
-  assert.doesNotMatch(compact, /__quokka_value\(0,0,"i"/);
-  assert.match(compact, /__quokka_value\(1,2,"squared",squared\)/);
-  assert.match(compact, /__quokka_log\("log",2,2,squared\)/);
-  assert.match(compact, /__quokka_value\(5,2,"inside",inside\)/);
+  assert.doesNotMatch(compact, /__easylog_value\(0,0,"i"/);
+  assert.match(compact, /__easylog_value\(1,2,"squared",squared\)/);
+  assert.match(compact, /__easylog_log\("log",2,2,squared\)/);
+  assert.match(compact, /__easylog_value\(5,2,"inside",inside\)/);
   assert.doesNotMatch(compact, /"skipped"/);
 });
 
@@ -76,11 +76,11 @@ test("handles destructuring declarations", () => {
   const { code } = transformMain(source, JS_FILE);
   const compact = flat(code);
 
-  assert.match(compact, /__quokka_value\(0,0,"x",x\)/);
-  assert.match(compact, /__quokka_value\(0,0,"y",y\)/);
-  assert.match(compact, /__quokka_value\(0,0,"rest",rest\)/);
-  assert.match(compact, /__quokka_value\(1,0,"first",first\)/);
-  assert.match(compact, /__quokka_value\(1,0,"third",third\)/);
+  assert.match(compact, /__easylog_value\(0,0,"x",x\)/);
+  assert.match(compact, /__easylog_value\(0,0,"y",y\)/);
+  assert.match(compact, /__easylog_value\(0,0,"rest",rest\)/);
+  assert.match(compact, /__easylog_value\(1,0,"first",first\)/);
+  assert.match(compact, /__easylog_value\(1,0,"third",third\)/);
 });
 
 test("strips TypeScript types and keeps probes", () => {
@@ -104,10 +104,10 @@ test("strips TypeScript types and keeps probes", () => {
   assert.doesNotMatch(code, /interface User/);
   assert.doesNotMatch(code, /: string/);
   assert.doesNotMatch(code, /: Pair<number>/);
-  assert.match(compact, /__quokka_value\(7,0,"user",user\)/);
-  assert.match(compact, /__quokka_value\(8,0,"pair",pair\)/);
-  assert.match(compact, /__quokka_value\(9,0,"greeting",greeting\)/);
-  assert.match(compact, /__quokka_log\("log",10,0,greeting,Color\.Green,pair\)/);
+  assert.match(compact, /__easylog_value\(7,0,"user",user\)/);
+  assert.match(compact, /__easylog_value\(8,0,"pair",pair\)/);
+  assert.match(compact, /__easylog_value\(9,0,"greeting",greeting\)/);
+  assert.match(compact, /__easylog_log\("log",10,0,greeting,Color\.Green,pair\)/);
   assert.match(compact, /Greeter/);
 });
 
@@ -122,9 +122,9 @@ test("transforms TSX with the automatic JSX runtime", () => {
   const compact = flat(code);
 
   assert.match(compact, /react\/jsx-runtime/);
-  assert.match(compact, /__quokka_value\(0,0,"name",name\)/);
-  assert.match(compact, /__quokka_value\(1,0,"element",element\)/);
-  assert.match(compact, /__quokka_log\("log",2,0,element\)/);
+  assert.match(compact, /__easylog_value\(0,0,"name",name\)/);
+  assert.match(compact, /__easylog_value\(1,0,"element",element\)/);
+  assert.match(compact, /__easylog_log\("log",2,0,element\)/);
   assert.doesNotMatch(code, /<h1/);
 });
 
@@ -142,8 +142,8 @@ test("converts ES module syntax to CommonJS", () => {
 
   assert.match(compact, /require\("\.\/math"\)/);
   assert.match(compact, /exports\.unit/);
-  assert.match(compact, /__quokka_value\(3,0,"result",result\)/);
-  assert.match(compact, /__quokka_value\(4,0,"",\(0,_math\.distance\)\(result,result\)\)/);
+  assert.match(compact, /__easylog_value\(3,0,"result",result\)/);
+  assert.match(compact, /__easylog_value\(4,0,"",\(0,_math\.distance\)\(result,result\)\)/);
 });
 
 test("preserves console methods other than log", () => {
@@ -154,9 +154,9 @@ test("preserves console methods other than log", () => {
   ].join("\n");
   const { code } = transformMain(source, JS_FILE);
   const compact = flat(code);
-  assert.match(compact, /__quokka_log\("warn",0,0,'careful'\)/);
-  assert.match(compact, /__quokka_log\("error",1,0,'bad'\)/);
-  assert.match(compact, /__quokka_log\("table",2,0,\[1,2\]\)/);
+  assert.match(compact, /__easylog_log\("warn",0,0,'careful'\)/);
+  assert.match(compact, /__easylog_log\("error",1,0,'bad'\)/);
+  assert.match(compact, /__easylog_log\("table",2,0,\[1,2\]\)/);
 });
 
 test("does not probe module imports or plain expression wrappers in dependencies", () => {
@@ -168,14 +168,14 @@ test("does not probe module imports or plain expression wrappers in dependencies
   const { code } = transformModule(source, TS_FILE);
 
   assert.match(code, /require\("\.\/thing"\)/);
-  assert.doesNotMatch(code, /__quokka_/);
+  assert.doesNotMatch(code, /__easylog_/);
 });
 
 test("returns a helpful syntax error with one-based locations and a code frame", () => {
   assert.throws(
     () => transformMainRaw("const ok = 1;\nconst broken = ;\n", JS_FILE),
     (error) => {
-      assert.ok(error instanceof QuokkaSyntaxError);
+      assert.ok(error instanceof EasyLogSyntaxError);
       assert.equal(error.message, "SyntaxError: Unexpected token");
       assert.equal(error.line, 1);
       assert.equal(error.column, 15);
@@ -189,12 +189,12 @@ test("returns a helpful syntax error with one-based locations and a code frame",
 test("supports #! shebangs", () => {
   const { code } = transformMain("#!/usr/bin/env node\nconst value = 3;\n", JS_FILE);
   assert.doesNotMatch(code, /^#!/);
-  assert.match(flat(code), /__quokka_value\(1,0,"value",value\)/);
+  assert.match(flat(code), /__easylog_value\(1,0,"value",value\)/);
 });
 
 test("does not double-wrap probes when called twice", () => {
   const { code } = transformMain("const value = 3;\n", JS_FILE);
-  assert.equal((code.match(/__quokka_value/g) || []).length, 1);
+  assert.equal((code.match(/__easylog_value/g) || []).length, 1);
 });
 
 test("keeps one generated line per source line", () => {
@@ -213,7 +213,7 @@ test("keeps one generated line per source line", () => {
 test("top-level return and await are accepted in scripts", () => {
   const { code } = transformMain("const x = await Promise.resolve(1);\nreturn x;\n", JS_FILE);
   const compact = flat(code);
-  assert.match(compact, /__quokka_value\(0,0,"x",x\)/);
+  assert.match(compact, /__easylog_value\(0,0,"x",x\)/);
   assert.match(compact, /return x;/);
 });
 
@@ -226,7 +226,7 @@ test("is console-only by default: no value probes unless showValues is enabled",
   ].join("\n");
 
   const consoleOnly = transformMainRaw(source, JS_FILE);
-  assert.doesNotMatch(consoleOnly.code, /__quokka_value|__quokka_log/);
+  assert.doesNotMatch(consoleOnly.code, /__easylog_value|__easylog_log/);
   assert.match(consoleOnly.code, /console\.log\("only this is logged",hidden\)/);
 
   // TypeScript stripping, module conversion and syntax errors still work.
@@ -236,9 +236,9 @@ test("is console-only by default: no value probes unless showValues is enabled",
   );
   assert.doesNotMatch(ts.code, /: number/);
   assert.match(ts.code, /require\("\.\/x"\)/);
-  assert.doesNotMatch(ts.code, /__quokka_/);
+  assert.doesNotMatch(ts.code, /__easylog_/);
   assert.throws(
     () => transformMainRaw("const broken = ;\n", JS_FILE),
-    (error) => error instanceof QuokkaSyntaxError,
+    (error) => error instanceof EasyLogSyntaxError,
   );
 });

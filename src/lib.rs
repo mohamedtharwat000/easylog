@@ -8,17 +8,17 @@ use zed_extension_api::{self as zed, serde_json, LanguageServerId, Result};
 /// The language server and its runner are bundled into single CommonJS files at
 /// build time (`server/dist/*.cjs`) and embedded into the extension WASM so the
 /// extension works from Zed's per-extension work directory.
-const SERVER_BUNDLE: &[u8] = include_bytes!("../server/dist/server.cjs");
-const RUNNER_BUNDLE: &[u8] = include_bytes!("../server/dist/runner.cjs");
-const SERVER_FILE_NAME: &str = "quokka-zed-server.cjs";
-const RUNNER_FILE_NAME: &str = "runner.cjs";
+const SERVER_BUNDLE: &[u8] = include_bytes!("../server/dist/easylog-server.cjs");
+const RUNNER_BUNDLE: &[u8] = include_bytes!("../server/dist/easylog-runner.cjs");
+const SERVER_FILE_NAME: &str = "easylog-server.cjs";
+const RUNNER_FILE_NAME: &str = "easylog-runner.cjs";
 
-struct QuokkaExtension {
+struct EasyLogExtension {
     cached_node_path: Option<String>,
     cached_server_path: Option<String>,
 }
 
-impl QuokkaExtension {
+impl EasyLogExtension {
     fn node_path(&mut self, worktree: &zed::Worktree) -> Result<String> {
         if let Some(path) = &self.cached_node_path {
             return Ok(path.clone());
@@ -87,7 +87,7 @@ fn write_if_changed(path: &Path, contents: &[u8]) -> Result<()> {
         .map_err(|err| format!("failed to write '{}': {err}", path.display()))
 }
 
-impl zed::Extension for QuokkaExtension {
+impl zed::Extension for EasyLogExtension {
     fn new() -> Self {
         Self {
             cached_node_path: None,
@@ -104,7 +104,7 @@ impl zed::Extension for QuokkaExtension {
         let mut args = vec![self.prepare_server()?];
         let mut env: Vec<(String, String)> = Vec::new();
 
-        // Honor `lsp.quokka-zed.binary.{path,arguments,env}` so users can
+        // Honor `lsp.easylog.binary.{path,arguments,env}` so users can
         // point at a different Node.js runtime or tweak the launch environment.
         if let Some(binary) = Self::settings(language_server_id, worktree)
             .and_then(|settings| settings.binary)
@@ -148,4 +148,4 @@ impl zed::Extension for QuokkaExtension {
     }
 }
 
-zed::register_extension!(QuokkaExtension);
+zed::register_extension!(EasyLogExtension);

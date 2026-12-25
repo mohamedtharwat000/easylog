@@ -17,15 +17,15 @@ const common = {
 await build({
   ...common,
   entryPoints: [path.join(root, "src/server.js")],
-  outfile: path.join(root, "dist/server.cjs"),
+  outfile: path.join(root, "dist/easylog-server.cjs"),
   minify: false,
 });
 
 await build({
   ...common,
   entryPoints: [path.join(root, "src/runner.js")],
-  outfile: path.join(root, "dist/runner.cjs"),
+  outfile: path.join(root, "dist/easylog-runner.cjs"),
   minify: false,
 });
 
-console.log("Built dist/server.cjs and dist/runner.cjs");
+console.log("Built dist/easylog-server.cjs and dist/easylog-runner.cjs");

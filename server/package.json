@@ -1,8 +1,8 @@
 {
-  "name": "quokka-zed-server",
+  "name": "easylog-server",
   "version": "0.1.0",
   "private": true,
-  "description": "Language server and live evaluator used by the Quokka for Zed extension.",
+  "description": "Language server and live evaluator used by the EasyLog extension.",
   "license": "MIT",
   "main": "src/server.js",
   "engines": {

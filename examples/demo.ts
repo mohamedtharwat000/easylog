@@ -1,4 +1,4 @@
-// Quokka for Zed demo — console logs appear inline as you type.
+// EasyLog demo — console logs appear inline as you type.
 // (Set "showValues": true in settings to also show automatic value probes.)
 interface User {
   name: string;

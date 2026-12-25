@@ -1,8 +1,8 @@
-# Quokka for Zed
+# EasyLog
 
-A live JavaScript / TypeScript scratchpad for [Zed](https://zed.dev): run your file as you type and see `console` output inline, Quokka-style. It is **console-only by default** — you choose what to display by logging it — with optional automatic value probes.
+A live JavaScript / TypeScript scratchpad for [Zed](https://zed.dev): run your file as you type and see `console` output inline. It is **console-only by default** — you choose what to display by logging it — with optional automatic value probes.
 
-> **Unofficial project.** This is not affiliated with or endorsed by Quokka or Wallaby.js. It is an independent extension that brings a similar workflow to Zed.
+> **Unofficial project.** EasyLog is inspired by Quokka but is not affiliated with or endorsed by Quokka or Wallaby.js.
 
 ![status](https://img.shields.io/badge/status-experimental-orange)
 
@@ -46,11 +46,11 @@ Each preview appears after the code as an inline hint diagnostic. Lines with sev
 
 ### Use the copy in this repository (already linked on this machine)
 
-The extension is installed as a Zed dev extension — Zed's `extensions/installed/quokka-zed` is a symlink to this folder. To check or re-link it manually:
+The extension is installed as a Zed dev extension — Zed's `extensions/installed/easylog` is a symlink to this folder. To check or re-link it manually:
 
 ```sh
-ln -sfn /Users/mohamedtharwat000/zed-quokka \
-  "$HOME/Library/Application Support/Zed/extensions/installed/quokka-zed"
+ln -sfn /Users/mohamedtharwat000/easylog \
+  "$HOME/Library/Application Support/Zed/extensions/installed/easylog"
 ```
 
 Then reload extensions from Zed's command palette (`zed: reload extensions`). If a window was already open, restart Zed (or open the project in a new window) so the language server is registered for that project.
@@ -73,7 +73,7 @@ Then reload extensions from Zed's command palette (`zed: reload extensions`). If
 
 3. In Zed: open the command palette and run **`zed: install dev extension`**, then choose this folder.
 
-Zed compiles the Rust extension (`src/lib.rs`) and embeds the built server bundles into the WASM module. Because the bundles are embedded at compile time, after changing anything under `server/` run `npm run build` and then rebuild the extension (for example with **`zed: rebuild dev extension`**, or by running `cargo build --target wasm32-wasip2 --release` and copying `target/wasm32-wasip2/release/quokka_zed.wasm` to `extension.wasm`).
+Zed compiles the Rust extension (`src/lib.rs`) and embeds the built server bundles into the WASM module. Because the bundles are embedded at compile time, after changing anything under `server/` run `npm run build` and then rebuild the extension (for example with **`zed: rebuild dev extension`**, or by running `cargo build --target wasm32-wasip2 --release` and copying `target/wasm32-wasip2/release/easylog.wasm` to `extension.wasm`).
 
 ### Verify it is running
 
@@ -97,14 +97,14 @@ Zed 1.33 extensions cannot register their own command-palette commands, so the p
 
 1. Open the file you want to pause or resume.
 2. Press `cmd-shift-p` (command palette) and run **`task: spawn`**.
-3. Pick **`Quokka: Toggle on Current File`**.
+3. Pick **`EasyLog: Toggle on Current File`**.
 
-Pausing clears that file's inline output, cancels its pending timers/results, and stops its runner process. Edits while paused produce no output. Running the same task again immediately re-runs the latest text and resumes live output. **`Quokka: Resume All Files`** removes all pause markers.
+Pausing clears that file's inline output, cancels its pending timers/results, and stops its runner process. Edits while paused produce no output. Running the same task again immediately re-runs the latest text and resumes live output. **`EasyLog: Resume All Files`** removes all pause markers.
 
-Pause markers live in `~/.quokka-zed/paused/` (one small file per paused path), so a paused file stays paused across Zed restarts until you resume it. The underlying command is a standalone script and can also be run from a terminal:
+Pause markers live in `~/.easylog/paused/` (one small file per paused path), so a paused file stays paused across Zed restarts until you resume it. The underlying command is a standalone script and can also be run from a terminal:
 
 ```sh
-/Users/mohamedtharwat000/zed-quokka/bin/quokka-toggle /absolute/path/to/file.ts
+/Users/mohamedtharwat000/easylog/bin/easylog-toggle /absolute/path/to/file.ts
 ```
 
 The tasks are defined in `~/.config/zed/tasks.json` (created for this machine). If you move this repository, update the path there. To copy the definition to another machine, add:
@@ -112,8 +112,8 @@ The tasks are defined in `~/.config/zed/tasks.json` (created for this machine). 
 ```json
 [
   {
-    "label": "Quokka: Toggle on Current File",
-    "command": "sh \"/absolute/path/to/zed-quokka/bin/quokka-toggle\" \"$ZED_FILE\"",
+    "label": "EasyLog: Toggle on Current File",
+    "command": "sh \"/absolute/path/to/easylog/bin/easylog-toggle\" \"$ZED_FILE\"",
     "reveal": "never",
     "hide": "always",
     "use_new_terminal": true,
@@ -136,7 +136,7 @@ To skip the palette, bind the task in `~/.config/zed/keymap.json` (pick a shortc
   {
     "context": "Workspace",
     "bindings": {
-      "cmd-alt-shift-q": ["task::Spawn", { "task_name": "Quokka: Toggle on Current File" }]
+      "cmd-alt-shift-q": ["task::Spawn", { "task_name": "EasyLog: Toggle on Current File" }]
     }
   }
 ]
@@ -144,12 +144,12 @@ To skip the palette, bind the task in `~/.config/zed/keymap.json` (pick a shortc
 
 ## Configuration
 
-All settings are optional and live under `lsp.quokka-zed.settings`:
+All settings are optional and live under `lsp.easylog.settings`:
 
 ```json
 {
   "lsp": {
-    "quokka-zed": {
+    "easylog": {
       "settings": {
         "debounceMs": 300,
         "timeoutMs": 5000,
@@ -172,22 +172,22 @@ All settings are optional and live under `lsp.quokka-zed.settings`:
 | `maxFileSizeBytes` | `524288` | Files larger than this are skipped (1 KiB–10 MiB). |
 | `maxRunners` | `2` | Maximum number of live runner processes per workspace (1–16). Runners for the least recently edited documents are stopped when the limit is reached; their last inline output stays until the next edit restarts a runner. |
 
-Runner processes also exit after 30 seconds without a run (`QUOKKA_ZED_RUNNER_IDLE_MS` overrides this for testing), so opening many JavaScript/TypeScript tabs does not keep one Node process per tab alive indefinitely. A fresh runner starts automatically on the next edit, and previously published values remain visible until then.
+Runner processes also exit after 30 seconds without a run (`EASYLOG_RUNNER_IDLE_MS` overrides this for testing), so opening many JavaScript/TypeScript tabs does not keep one Node process per tab alive indefinitely. A fresh runner starts automatically on the next edit, and previously published values remain visible until then.
 
-Settings nested under a `"quokka-zed"` or `"quokkaZed"` key are also accepted.
+Settings nested under a `"easylog"` or `"easyLog"` key are also accepted.
 
 ### Binary overrides
 
-The extension honors Zed's standard `lsp.quokka-zed.binary` overrides:
+The extension honors Zed's standard `lsp.easylog.binary` overrides:
 
 ```json
 {
   "lsp": {
-    "quokka-zed": {
+    "easylog": {
       "binary": {
         "path": "/absolute/path/to/node",
-        "arguments": ["/absolute/path/to/quokka-zed-server.cjs"],
-        "env": { "QUOKKA_ZED_DEBUG_LOG": "/tmp/quokka-zed.log" }
+        "arguments": ["/absolute/path/to/easylog-server.cjs"],
+        "env": { "EASYLOG_DEBUG_LOG": "/tmp/easylog.log" }
       }
     }
   }
@@ -196,7 +196,7 @@ The extension honors Zed's standard `lsp.quokka-zed.binary` overrides:
 
 - `path` overrides the Node.js executable (defaults to Zed's Node runtime, then `node` from the shell environment).
 - `arguments` overrides the server entry arguments; normally leave this unset.
-- `env` adds environment variables. `QUOKKA_ZED_DEBUG_LOG=/path/to/file` writes a trace of LSP messages, runs, and published diagnostics to that file — useful when debugging inside Zed, where language-server stderr is hard to see.
+- `env` adds environment variables. `EASYLOG_DEBUG_LOG=/path/to/file` writes a trace of LSP messages, runs, and published diagnostics to that file — useful when debugging inside Zed, where language-server stderr is hard to see.
 
 ### Turning it off for some languages
 
@@ -205,9 +205,9 @@ The server starts automatically for JavaScript, TypeScript, and TSX. To keep it 
 ```json
 {
   "languages": {
-    "JavaScript": { "language_servers": ["!quokka-zed", "..."] },
-    "TypeScript": { "language_servers": ["!quokka-zed", "..."] },
-    "TSX": { "language_servers": ["!quokka-zed", "..."] }
+    "JavaScript": { "language_servers": ["!easylog", "..."] },
+    "TypeScript": { "language_servers": ["!easylog", "..."] },
+    "TSX": { "language_servers": ["!easylog", "..."] }
   }
 }
 ```
@@ -228,13 +228,13 @@ Zed ──LSP──▶ Rust extension (WASM)
 - **Instrumentation** (`server/src/instrument.js`): the file is parsed with Babel (TypeScript + React presets, CommonJS module transform). In the default console-only mode, `console.*` calls are left in place and recorded by the runner's sandbox `console` with their call-site line. With `showValues: true`, an extra pass inserts value probes after variable declarations and expression statements and wraps `console.*` calls. Generated code keeps one line per source line where possible so errors and logs map back to the right row.
 - **Runner** (`server/src/runner.js`): a persistent child process per document executes the transformed code inside a fresh `vm` context. It provides a custom `require` for relative TS/JS/JSON modules and packages, wraps timers and `fetch` so pending async work can be tracked, enforces the async window, and is killed/restarted after blocking synchronous code hits the watchdog.
 - **Server** (`server/src/server.js`): debounces edits, keeps one runner per open document, turns events into hint diagnostics (one per line, zero-width at end of line), uses error diagnostics for runtime/syntax errors, and answers hover requests with the full output for the line.
-- **Extension** (`src/lib.rs`): registers the `quokka-zed` language server for `JavaScript`, `TypeScript`, and `TSX`, resolves Node via `zed::node_binary_path()` with a fallback to `node` in the worktree shell, and writes the embedded server bundles into Zed's extension work directory.
+- **Extension** (`src/lib.rs`): registers the `easylog` language server for `JavaScript`, `TypeScript`, and `TSX`, resolves Node via `zed::node_binary_path()` with a fallback to `node` in the worktree shell, and writes the embedded server bundles into Zed's extension work directory.
 
 Output from module top-level evaluation is suppressed so importing a module does not spam values; logs from functions defined in imported modules are attributed to the calling line in the main file.
 
 ## Security and privacy
 
-**This extension executes your code automatically as you open and edit files**, including top-level code and imported modules, just like Quokka does in VS Code. It also allows code to use `fetch`/network access and normal Node APIs available in the runner.
+**This extension executes your code automatically as you open and edit files**, including top-level code and imported modules, similar to Quokka in VS Code. It also allows code to use `fetch`/network access and normal Node APIs available in the runner.
 
 - Only open and edit code you trust. Do not use this on untrusted repositories.
 - The `vm` context and timeouts are reliability features, **not a security sandbox**.
@@ -243,7 +243,7 @@ Output from module top-level evaluation is suppressed so importing a module does
 
 ## Limitations
 
-- This is a focused Quokka-style tool, not a full Quokka/Wallaby replacement: no coverage gutter, no inline timing/profiling, no debugger integration, no npm auto-install.
+- This is a focused live-console scratchpad, not a full Quokka/Wallaby replacement: no coverage gutter, no inline timing/profiling, no debugger integration, no npm auto-install.
 - Inline output is rendered as diagnostics, so only the first line of a message is visible inline; hover or the Problems panel shows the rest. Very long values are truncated in previews (inspect depth 5, strings/arrays capped, 240-char inline preview).
 - To keep the editor responsive, a run records at most 40 events per line and 5000 events overall; output beyond that is suppressed with a notice.
 - Async output is collected only until the run settles, capped by `timeoutMs` (default 5 s). Timers or requests still pending after that are cancelled.
@@ -265,7 +265,7 @@ Rebuild the extension WASM after changing the server:
 ```sh
 cd server && npm run build && cd ..
 cargo build --target wasm32-wasip2 --release
-cp target/wasm32-wasip2/release/quokka_zed.wasm extension.wasm
+cp target/wasm32-wasip2/release/easylog.wasm extension.wasm
 ```
 
 Project layout:
@@ -274,7 +274,7 @@ Project layout:
 extension.toml          Zed extension manifest ([lib] + language server registration)
 Cargo.toml / src/lib.rs Rust WASM extension (embeds server bundles, launches Node)
 extension.wasm          Built extension
-bin/quokka-toggle       Shell script that pauses/resumes one file (used by the Zed task)
+bin/easylog-toggle       Shell script that pauses/resumes one file (used by the Zed task)
 examples/               Small demo files (JS, TS, imports)
 server/src/instrument.js Babel instrumentation
 server/src/runner.js     VM runner, timers/fetch tracking, module loading

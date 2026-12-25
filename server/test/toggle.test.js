@@ -8,10 +8,10 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 
-const SCRIPT = path.join(__dirname, "..", "..", "bin", "quokka-toggle");
+const SCRIPT = path.join(__dirname, "..", "..", "bin", "easylog-toggle");
 
 function setup(t) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "quokka-toggle-test-"));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "easylog-toggle-test-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const project = path.join(root, "project");
   const pauseDir = path.join(root, "paused");
@@ -20,7 +20,7 @@ function setup(t) {
 }
 
 function runToggle(pauseDir, args) {
-  const env = { ...process.env, QUOKKA_ZED_PAUSE_DIR: pauseDir };
+  const env = { ...process.env, EASYLOG_PAUSE_DIR: pauseDir };
   return spawnSync("/bin/sh", [SCRIPT, ...args], { env, encoding: "utf8" });
 }
 
@@ -29,7 +29,7 @@ function marker(pauseDir, canonicalPath) {
   return path.join(pauseDir, key);
 }
 
-test("quokka-toggle creates and removes a pause marker for a file", (t) => {
+test("easylog-toggle creates and removes a pause marker for a file", (t) => {
   const { project, pauseDir } = setup(t);
   const file = path.join(project, "demo.ts");
   fs.writeFileSync(file, "const x = 1;\n", "utf8");
@@ -48,7 +48,7 @@ test("quokka-toggle creates and removes a pause marker for a file", (t) => {
   assert.ok(!fs.existsSync(fileMarker));
 });
 
-test("quokka-toggle canonicalizes symlinked folders so both paths share a marker", (t) => {
+test("easylog-toggle canonicalizes symlinked folders so both paths share a marker", (t) => {
   const { project, pauseDir } = setup(t);
   const realDir = path.join(project, "real");
   fs.mkdirSync(realDir, { recursive: true });
@@ -66,7 +66,7 @@ test("quokka-toggle canonicalizes symlinked folders so both paths share a marker
   assert.ok(!fs.existsSync(marker(pauseDir, canonical)));
 });
 
-test("quokka-toggle works for a file not yet saved to disk", (t) => {
+test("easylog-toggle works for a file not yet saved to disk", (t) => {
   const { project, pauseDir } = setup(t);
   const file = path.join(project, "untitled.js");
   const result = runToggle(pauseDir, [file]);
@@ -75,16 +75,16 @@ test("quokka-toggle works for a file not yet saved to disk", (t) => {
   assert.ok(fs.existsSync(marker(pauseDir, canonical)));
 });
 
-test("quokka-toggle rejects a missing file argument", (t) => {
+test("easylog-toggle rejects a missing file argument", (t) => {
   const { pauseDir } = setup(t);
   const result = runToggle(pauseDir, []);
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /usage/);
 });
 
-test("quokka-toggle script is executable", () => {
-  assert.ok(fs.statSync(SCRIPT).mode & 0o111, "bin/quokka-toggle should have an executable bit");
-  const env = { ...process.env, QUOKKA_ZED_PAUSE_DIR: path.join(os.tmpdir(), "quokka-toggle-unused") };
+test("easylog-toggle script is executable", () => {
+  assert.ok(fs.statSync(SCRIPT).mode & 0o111, "bin/easylog-toggle should have an executable bit");
+  const env = { ...process.env, EASYLOG_PAUSE_DIR: path.join(os.tmpdir(), "easylog-toggle-unused") };
   const result = spawnSync(SCRIPT, [], { env, encoding: "utf8" });
   assert.match(result.stderr, /usage/);
 });

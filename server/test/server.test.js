@@ -35,17 +35,17 @@ function lineLength(text, line) {
   return text.split(/\r?\n/)[line].length;
 }
 
-const TOGGLE_SCRIPT = path.join(__dirname, "..", "..", "bin", "quokka-toggle");
+const TOGGLE_SCRIPT = path.join(__dirname, "..", "..", "bin", "easylog-toggle");
 
 function makePauseDir(t) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "quokka-zed-pause-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "easylog-pause-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
 
 function togglePause(pauseDir, filePath) {
   return execFileSync("/bin/sh", [TOGGLE_SCRIPT, filePath], {
-    env: { ...process.env, QUOKKA_ZED_PAUSE_DIR: pauseDir },
+    env: { ...process.env, EASYLOG_PAUSE_DIR: pauseDir },
     encoding: "utf8",
   });
 }
@@ -65,7 +65,7 @@ function childPids(pid) {
 
 test("initialize advertises full sync, hover and server info", async (t) => {
   const { initResult } = await withClient(t);
-  assert.equal(initResult.serverInfo.name, "quokka-zed");
+  assert.equal(initResult.serverInfo.name, "easylog");
   assert.equal(initResult.capabilities.hoverProvider, true);
   assert.equal(initResult.capabilities.textDocumentSync.openClose, true);
   assert.equal(initResult.capabilities.textDocumentSync.change, 1);
@@ -92,7 +92,7 @@ test("shows values and console output as inline hint diagnostics", async (t) => 
   assert.equal(diags.length, 6);
   for (const diag of diags) {
     assert.equal(diag.severity, 4, "hints use severity 4");
-    assert.equal(diag.source, "Quokka");
+    assert.equal(diag.source, "EasyLog");
   }
 
   const firstLines = diags.map((diag) => diag.message.split("\n")[0]);
@@ -332,7 +332,7 @@ test("reports runtime errors as error diagnostics with a range and stack", async
   );
 
   const error = snapshot.diagnostics.find((diag) => diag.severity === 1);
-  assert.equal(error.source, "Quokka");
+  assert.equal(error.source, "EasyLog");
   assert.equal(error.range.start.line, 3);
   assert.ok(
     error.range.end.line > error.range.start.line || error.range.end.character > error.range.start.character,
@@ -584,7 +584,7 @@ test("supports incremental content changes", async (t) => {
 
 test("honors showValues and updates configuration at runtime", async (t) => {
   const { client, project } = await withClient(t, {
-    initializationOptions: { "quokka-zed": { showValues: false }, debounceMs: 30 },
+    initializationOptions: { "easylog": { showValues: false }, debounceMs: 30 },
   });
   const file = path.join(project, "config.js");
   const uri = client.didOpen(file, 'const hidden = 1;\nconsole.log("visible");\n');
@@ -592,7 +592,7 @@ test("honors showValues and updates configuration at runtime", async (t) => {
   const hidden = await client.waitForDiagnostics(uri, (diags) => diags.length === 1);
   assert.equal(hidden.diagnostics[0].message.split("\n")[0], "visible");
 
-  client.didChangeConfiguration({ "quokka-zed": { showValues: true, debounceMs: 30 } });
+  client.didChangeConfiguration({ "easylog": { showValues: true, debounceMs: 30 } });
   const shown = await client.waitForDiagnostics(
     uri,
     (diags) => diags.length === 2 && diags.some((diag) => diag.message.startsWith("hidden = 1")),
@@ -643,7 +643,7 @@ test("bounds live runner processes and restarts evicted runners on edit", async 
 test("stops an idle runner and restarts it on the next edit", async (t) => {
   const { client, project } = await withClient(t, {
     initializationOptions: { debounceMs: 20 },
-    env: { QUOKKA_ZED_RUNNER_IDLE_MS: "120" },
+    env: { EASYLOG_RUNNER_IDLE_MS: "120" },
   });
   const file = path.join(project, "idle.js");
   const uri = client.didOpen(file, "const first = 1;\n");
@@ -668,7 +668,7 @@ test("toggle task pauses a file, clears output and stops its runner, then resume
   const pauseDir = makePauseDir(t);
   const { client, project } = await withClient(t, {
     initializationOptions: { debounceMs: 20 },
-    env: { QUOKKA_ZED_PAUSE_DIR: pauseDir, QUOKKA_ZED_PAUSE_POLL_MS: "20" },
+    env: { EASYLOG_PAUSE_DIR: pauseDir, EASYLOG_PAUSE_POLL_MS: "20" },
   });
   const file = path.join(project, "pause.js");
   const uri = client.didOpen(file, "const count = 1;\nconsole.log('hello');\n");
@@ -708,7 +708,7 @@ test("a file paused before opening stays silent until resumed", async (t) => {
   const pauseDir = makePauseDir(t);
   const { client, project } = await withClient(t, {
     initializationOptions: { debounceMs: 20 },
-    env: { QUOKKA_ZED_PAUSE_DIR: pauseDir, QUOKKA_ZED_PAUSE_POLL_MS: "20" },
+    env: { EASYLOG_PAUSE_DIR: pauseDir, EASYLOG_PAUSE_POLL_MS: "20" },
   });
   const file = path.join(project, "pre-paused.js");
   const text = "const early = 1;\n";
@@ -734,7 +734,7 @@ test("pausing cancels pending async output", async (t) => {
   const pauseDir = makePauseDir(t);
   const { client, project } = await withClient(t, {
     initializationOptions: { debounceMs: 20 },
-    env: { QUOKKA_ZED_PAUSE_DIR: pauseDir, QUOKKA_ZED_PAUSE_POLL_MS: "20" },
+    env: { EASYLOG_PAUSE_DIR: pauseDir, EASYLOG_PAUSE_POLL_MS: "20" },
   });
   const file = path.join(project, "async-pause.js");
   const uri = client.didOpen(
@@ -792,7 +792,7 @@ test("clears diagnostics when the document closes and shuts down cleanly", async
 test("unknown requests return MethodNotFound", async (t) => {
   const { client } = await withClient(t);
   await assert.rejects(
-    () => client.request("quokka/doesNotExist", {}),
+    () => client.request("easylog/doesNotExist", {}),
     (error) => error.code === -32601,
   );
 });

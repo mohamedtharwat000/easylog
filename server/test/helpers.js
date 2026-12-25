@@ -7,14 +7,14 @@ const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 
 const SERVER_ENTRY =
-  process.env.QUOKKA_SERVER_ENTRY || path.join(__dirname, "..", "dist", "server.cjs");
+  process.env.EASYLOG_SERVER_ENTRY || path.join(__dirname, "..", "dist", "easylog-server.cjs");
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function makeProject(files = {}) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "quokka-zed-test-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "easylog-test-"));
   for (const [relativePath, contents] of Object.entries(files)) {
     const absolutePath = path.join(dir, relativePath);
     fs.mkdirSync(path.dirname(absolutePath), { recursive: true });
