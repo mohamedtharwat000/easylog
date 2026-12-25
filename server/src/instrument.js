@@ -350,11 +350,12 @@ function finishTransform(code, filename) {
  *
  * @param {string} code
  * @param {string} filename absolute path (or a virtual path for untitled buffers)
- * @param {{showValues?: boolean}} [options]
+ * @param {{showValues?: boolean}} [options] default is console-only: value
+ *   probes are added only when `showValues` is explicitly true
  * @returns {{code: string}}
  */
 function transformMain(code, filename, options = {}) {
-  const showValues = options.showValues !== false;
+  const showValues = options.showValues === true;
 
   let working = code;
   if (working.startsWith("#!")) {

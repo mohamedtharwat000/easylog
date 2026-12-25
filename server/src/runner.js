@@ -1058,7 +1058,7 @@ function startRun(message) {
     filename: typeof message.filename === "string" && message.filename.length > 0
       ? message.filename
       : path.join(process.cwd(), "__quokka_scratch__.js"),
-    showValues: message.showValues !== false,
+    showValues: message.showValues === true,
     asyncTimeoutMs: Number.isFinite(Number(message.asyncTimeoutMs))
       ? Math.max(50, Number(message.asyncTimeoutMs))
       : DEFAULT_ASYNC_TIMEOUT_MS,

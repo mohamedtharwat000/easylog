@@ -30,7 +30,9 @@ const DEFAULT_CONFIG = Object.freeze({
   debounceMs: 300,
   timeoutMs: 5000,
   syncTimeoutMs: 3000,
-  showValues: true,
+  // Console-only by default: only what you explicitly log is displayed.
+  // Set showValues to true to also probe declarations and expression statements.
+  showValues: false,
   maxFileSizeBytes: 512 * 1024,
   maxRunners: 2,
 });

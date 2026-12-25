@@ -22,7 +22,12 @@ async function withClient(t, options = {}) {
     await client.stop();
     fs.rmSync(project, { recursive: true, force: true });
   });
-  const initResult = await client.initialize(options.initializationOptions);
+  // Most tests exercise the opt-in value probes, so enable showValues unless a
+  // test asks for the server defaults explicitly.
+  const initializationOptions = options.useServerDefaults
+    ? options.initializationOptions
+    : { showValues: true, ...(options.initializationOptions || {}) };
+  const initResult = await client.initialize(initializationOptions);
   return { client, project, initResult };
 }
 
@@ -132,6 +137,72 @@ test("shows values and console output as inline hint diagnostics", async (t) => 
   await client.waitForDiagnostics(uri2, (d) => d.length === 0, { minVersion: 1 });
   const emptyHover = await client.hover(uri2, 1, 0);
   assert.equal(emptyHover, null);
+});
+
+test("defaults to console-only output and can opt into value probes", async (t) => {
+  const { client, project } = await withClient(t, { useServerDefaults: true });
+  const file = path.join(project, "console-only.js");
+  const source = [
+    'const hidden = "secret";',
+    "const doubled = [1, 2].map((n) => n * 2);",
+    'console.log("doubled:", doubled);',
+    'console.warn("careful");',
+    "hidden;",
+  ].join("\n");
+  const uri = client.didOpen(file, source);
+
+  const first = await client.waitForDiagnostics(
+    uri,
+    (diags) =>
+      diags.length === 2 &&
+      diags.some((diag) => preview(diag) === "doubled: [ 2, 4 ]") &&
+      diags.some((diag) => preview(diag) === "[warn] careful"),
+    { minVersion: 1 },
+  );
+  assert.deepEqual(first.diagnostics.map((diag) => diag.range.start.line), [2, 3]);
+  assert.equal(await client.hover(uri, 0), null, "no automatic probe for declarations");
+  assert.equal(await client.hover(uri, 1), null);
+  assert.equal(await client.hover(uri, 4), null, "no automatic probe for expressions");
+  const logHover = await client.hover(uri, 2);
+  assert.match(logHover.contents.value, /doubled: \[ 2, 4 \]/);
+
+  // Opting in at runtime brings the automatic value probes back.
+  client.didChangeConfiguration({ showValues: true });
+  const shown = await client.waitForDiagnostics(
+    uri,
+    (diags) =>
+      diags.length === 5 &&
+      diags.some((diag) => preview(diag) === "hidden = 'secret'") &&
+      diags.some((diag) => preview(diag) === "doubled = [ 2, 4 ]"),
+    { afterSeq: first.seq },
+  );
+  assert.equal(findDiagnostic(shown, 0).message.split("\n")[0], "hidden = 'secret'");
+  assert.equal(findDiagnostic(shown, 1).message.split("\n")[0], "doubled = [ 2, 4 ]");
+  assert.equal(findDiagnostic(shown, 2).message.split("\n")[0], "doubled: [ 2, 4 ]");
+  assert.equal(findDiagnostic(shown, 3).message.split("\n")[0], "[warn] careful");
+  assert.equal(findDiagnostic(shown, 4).message.split("\n")[0], "'secret'");
+});
+
+test("console-only default shows async TypeScript logs at their call line", async (t) => {
+  const { client, project } = await withClient(t, { useServerDefaults: true });
+  const file = path.join(project, "console-async.ts");
+  const source = [
+    "const secret: number = 41;",
+    "setTimeout(() => {",
+    '  console.log("later", secret + 1);',
+    "}, 30);",
+  ].join("\n");
+  const uri = client.didOpen(file, source);
+
+  const snapshot = await client.waitForDiagnostics(
+    uri,
+    (diags) => diags.some((diag) => preview(diag) === "later 42"),
+    { minVersion: 1 },
+  );
+  assert.equal(snapshot.diagnostics.length, 1);
+  assert.equal(findDiagnostic(snapshot, 2).message.split("\n")[0], "later 42");
+  assert.equal(findDiagnostic(snapshot, 0), undefined);
+  assert.equal(findDiagnostic(snapshot, 1), undefined);
 });
 
 test("caps inline items and numbers overflow on busy lines", async (t) => {

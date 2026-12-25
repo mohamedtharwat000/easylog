@@ -1,6 +1,6 @@
 # Quokka for Zed
 
-A live JavaScript / TypeScript scratchpad for [Zed](https://zed.dev): run your file as you type and see variables, expression values, and `console` output inline, Quokka-style.
+A live JavaScript / TypeScript scratchpad for [Zed](https://zed.dev): run your file as you type and see `console` output inline, Quokka-style. It is **console-only by default** — you choose what to display by logging it — with optional automatic value probes.
 
 > **Unofficial project.** This is not affiliated with or endorsed by Quokka or Wallaby.js. It is an independent extension that brings a similar workflow to Zed.
 
@@ -8,8 +8,8 @@ A live JavaScript / TypeScript scratchpad for [Zed](https://zed.dev): run your f
 
 ## Features
 
-- **Live values inline** — variable declarations, destructuring, and expression statements show their current values at the end of the line.
-- **Console output inline** — `console.log`, `warn`, `error`, `info`, `debug`, `table`, and other methods are shown on the line that called them.
+- **Console-only by default** — only explicit `console.log`, `warn`, `error`, `info`, `debug`, `table`, and other console calls are shown, on the line that called them. You decide what data to display.
+- **Opt-in live values** — set `"showValues": true` to also show automatic probes for variable declarations, destructuring, and expression statements.
 - **JavaScript, TypeScript, and TSX** — types, interfaces, enums, classes, generics, and JSX are stripped/transformed on the fly, no build step or config needed.
 - **Local imports work** — relative `import`/`require` of `.ts`, `.tsx`, `.js`, `.jsx`, `.json`, and packages from `node_modules` are resolved from the file's location.
 - **Async output** — `setTimeout`, `setInterval`, promises, `fetch`, and top-level `await` are tracked while the run is active.
@@ -17,15 +17,24 @@ A live JavaScript / TypeScript scratchpad for [Zed](https://zed.dev): run your f
 - **Full detail on hover** — inline previews are compact; hover a line (or open the Problems panel) for the complete multi-line output.
 - **Start / stop per file** — pause live evaluation for the current file from Zed's command palette and resume it later; paused files show no inline output and run no code.
 
-Example output on a TypeScript file:
+Example output on a TypeScript file (default console-only mode):
 
 ```ts
-const user = { name: "Ada", langs: ["TypeScript", "Rust"] };   // user = { name: 'Ada', langs: [...] }
-const doubled = [1, 2, 3].map((n) => n * 2);                  // doubled = [ 2, 4, 6 ]
-console.log("total", doubled.length);                         // total 3
+const user = { name: "Ada", langs: ["TypeScript", "Rust"] };
+const doubled = [1, 2, 3].map((n) => n * 2);
+
+console.log("doubled:", doubled);                    // doubled: [ 2, 4, 6 ]
+console.log("user:", user.name, user.langs.length);  // user: Ada 2
 ```
 
-Each preview appears after the code as an inline hint diagnostic. Lines with several events are joined with `  │  `, deduplicated, and capped at 5 items (`… (+N more)`).
+With `"showValues": true`, declarations and expression statements are also probed automatically:
+
+```ts
+const total = doubled.reduce((sum, n) => sum + n, 0);  // total = 12
+console.log("total", total);                           // total 12
+```
+
+Each preview appears after the code as an inline hint diagnostic. Lines with several events are joined with `  │  `, deduplicated, and capped at 5 items (`… (+N more)`). Errors are still reported as error diagnostics in both modes.
 
 ## Requirements
 
@@ -68,7 +77,7 @@ Zed compiles the Rust extension (`src/lib.rs`) and embeds the built server bundl
 
 ### Verify it is running
 
-Open a `.js`, `.ts`, or `.tsx` file (or try `examples/demo.ts`). Within a moment after typing, values appear at the end of lines. In `~/.config/zed/settings.json`, make sure inline diagnostics are on (they usually are by default):
+Open a `.js`, `.ts`, or `.tsx` file (or try `examples/demo.ts`). Within a moment after typing, console logs appear at the end of the lines that produced them. (See [Configuration](#configuration) if you want automatic values for every declaration/expression too.) In `~/.config/zed/settings.json`, make sure inline diagnostics are on (they usually are by default):
 
 ```json
 {
@@ -145,7 +154,7 @@ All settings are optional and live under `lsp.quokka-zed.settings`:
         "debounceMs": 300,
         "timeoutMs": 5000,
         "syncTimeoutMs": 3000,
-        "showValues": true,
+        "showValues": false,
         "maxFileSizeBytes": 524288,
         "maxRunners": 2
       }
@@ -159,7 +168,7 @@ All settings are optional and live under `lsp.quokka-zed.settings`:
 | `debounceMs` | `300` | Delay after a change before re-running (0–5000 ms). |
 | `timeoutMs` | `5000` | How long to wait for top-level code and background async work (200–60000 ms). |
 | `syncTimeoutMs` | `3000` | Watchdog for blocking synchronous code such as an infinite loop (250–60000 ms). |
-| `showValues` | `true` | Show value probes for declarations and expressions. Set to `false` to show only console output and errors. |
+| `showValues` | `false` | When `true`, also show automatic value probes for declarations, destructuring, and expression statements. Leave `false` for console-only output (plus errors). |
 | `maxFileSizeBytes` | `524288` | Files larger than this are skipped (1 KiB–10 MiB). |
 | `maxRunners` | `2` | Maximum number of live runner processes per workspace (1–16). Runners for the least recently edited documents are stopped when the limit is reached; their last inline output stays until the next edit restarts a runner. |
 
@@ -213,10 +222,10 @@ Zed ──LSP──▶ Rust extension (WASM)
                 │                                       │
                 │  publishes textDocument/publishDiagnostics (one per line)
                 ▼                                       ▼
-         inline hints + hover                    Babel-instrumented code runs in a vm context
+         inline hints + hover                    transformed code runs in a vm context
 ```
 
-- **Instrumentation** (`server/src/instrument.js`): the file is parsed with Babel (TypeScript + React presets, CommonJS module transform). Value probes are inserted after variable declarations and expression statements; `console.*` calls are wrapped. Generated code keeps one line per source line where possible so runtime errors map back to the right row.
+- **Instrumentation** (`server/src/instrument.js`): the file is parsed with Babel (TypeScript + React presets, CommonJS module transform). In the default console-only mode, `console.*` calls are left in place and recorded by the runner's sandbox `console` with their call-site line. With `showValues: true`, an extra pass inserts value probes after variable declarations and expression statements and wraps `console.*` calls. Generated code keeps one line per source line where possible so errors and logs map back to the right row.
 - **Runner** (`server/src/runner.js`): a persistent child process per document executes the transformed code inside a fresh `vm` context. It provides a custom `require` for relative TS/JS/JSON modules and packages, wraps timers and `fetch` so pending async work can be tracked, enforces the async window, and is killed/restarted after blocking synchronous code hits the watchdog.
 - **Server** (`server/src/server.js`): debounces edits, keeps one runner per open document, turns events into hint diagnostics (one per line, zero-width at end of line), uses error diagnostics for runtime/syntax errors, and answers hover requests with the full output for the line.
 - **Extension** (`src/lib.rs`): registers the `quokka-zed` language server for `JavaScript`, `TypeScript`, and `TSX`, resolves Node via `zed::node_binary_path()` with a fallback to `node` in the worktree shell, and writes the embedded server bundles into Zed's extension work directory.
@@ -229,6 +238,7 @@ Output from module top-level evaluation is suppressed so importing a module does
 
 - Only open and edit code you trust. Do not use this on untrusted repositories.
 - The `vm` context and timeouts are reliability features, **not a security sandbox**.
+- Inline display is console-only by default: automatic value probes are off unless you set `showValues: true`, so only values you explicitly log (or probe) are rendered. Console output and error messages can still contain sensitive data — avoid logging secrets.
 - Prefer disabling the server for languages or removing the extension if you do not want automatic evaluation.
 
 ## Limitations
@@ -238,7 +248,7 @@ Output from module top-level evaluation is suppressed so importing a module does
 - To keep the editor responsive, a run records at most 40 events per line and 5000 events overall; output beyond that is suppressed with a notice.
 - Async output is collected only until the run settles, capped by `timeoutMs` (default 5 s). Timers or requests still pending after that are cancelled.
 - TSX uses Babel's automatic JSX runtime (`react/jsx-runtime`), so `react` must be installed in the project for TSX files to run. Plain TS/JS with JSX-like generics is unaffected.
-- Syntax/runtime line mapping is approximate for unusual constructs (multiple statements per line, non-ASCII text, generated helpers); values shown are from the most recent completed run, and stale output is cleared as you type.
+- Syntax/runtime line mapping is approximate for unusual constructs (multiple statements per line, non-ASCII text, generated helpers); output shown is from the most recent completed run, and stale output is cleared as you type.
 - Zed's own TypeScript language server (`vtsls`) continues to run alongside this one; both may contribute diagnostics.
 
 ## Development
@@ -246,7 +256,7 @@ Output from module top-level evaluation is suppressed so importing a module does
 ```sh
 cd server
 npm ci
-npm test          # builds bundles and runs 43 unit + LSP integration tests
+npm test          # builds bundles and runs 46 unit + LSP integration tests
 npm run build     # bundles server.cjs and runner.cjs into server/dist
 ```
 

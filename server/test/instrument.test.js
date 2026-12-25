@@ -5,13 +5,18 @@ const assert = require("node:assert/strict");
 
 const {
   QuokkaSyntaxError,
-  transformMain,
+  transformMain: transformMainRaw,
   transformModule,
 } = require("../src/instrument");
 
 const TS_FILE = "/project/example.ts";
 const JS_FILE = "/project/example.js";
 const TSX_FILE = "/project/example.tsx";
+
+/** Most tests exercise the opt-in value probes, so enable showValues by default. */
+function transformMain(code, filename) {
+  return transformMainRaw(code, filename, { showValues: true });
+}
 
 /** Collapse generator line-wrapping so assertions stay readable. */
 function flat(code) {
@@ -168,7 +173,7 @@ test("does not probe module imports or plain expression wrappers in dependencies
 
 test("returns a helpful syntax error with one-based locations and a code frame", () => {
   assert.throws(
-    () => transformMain("const ok = 1;\nconst broken = ;\n", JS_FILE),
+    () => transformMainRaw("const ok = 1;\nconst broken = ;\n", JS_FILE),
     (error) => {
       assert.ok(error instanceof QuokkaSyntaxError);
       assert.equal(error.message, "SyntaxError: Unexpected token");
@@ -210,4 +215,30 @@ test("top-level return and await are accepted in scripts", () => {
   const compact = flat(code);
   assert.match(compact, /__quokka_value\(0,0,"x",x\)/);
   assert.match(compact, /return x;/);
+});
+
+test("is console-only by default: no value probes unless showValues is enabled", () => {
+  const source = [
+    "const hidden = 1;",
+    "let other = 2;",
+    'console.log("only this is logged", hidden);',
+    "hidden + other;",
+  ].join("\n");
+
+  const consoleOnly = transformMainRaw(source, JS_FILE);
+  assert.doesNotMatch(consoleOnly.code, /__quokka_value|__quokka_log/);
+  assert.match(consoleOnly.code, /console\.log\("only this is logged",hidden\)/);
+
+  // TypeScript stripping, module conversion and syntax errors still work.
+  const ts = transformMainRaw(
+    'import { x } from "./x";\nconst n: number = 1;\nconsole.log(x, n);\n',
+    TS_FILE,
+  );
+  assert.doesNotMatch(ts.code, /: number/);
+  assert.match(ts.code, /require\("\.\/x"\)/);
+  assert.doesNotMatch(ts.code, /__quokka_/);
+  assert.throws(
+    () => transformMainRaw("const broken = ;\n", JS_FILE),
+    (error) => error instanceof QuokkaSyntaxError,
+  );
 });
