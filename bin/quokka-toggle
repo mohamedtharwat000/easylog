@@ -1,0 +1,43 @@
+#!/bin/sh
+# Toggle live evaluation (Quokka for Zed) for a single file.
+#
+# Usage: quokka-toggle <absolute-file-path>
+#
+# A marker file in the pause directory tells the Quokka language server to stop
+# evaluating that file and clear its inline output. Running the script again
+# removes the marker and the server immediately re-runs the file. Markers
+# persist across Zed restarts until removed.
+set -eu
+
+if [ "$#" -ne 1 ] || [ -z "$1" ]; then
+  echo "usage: quokka-toggle <absolute-file-path>" >&2
+  exit 2
+fi
+
+pause_dir="${QUOKKA_ZED_PAUSE_DIR:-$HOME/.quokka-zed/paused}"
+file="$1"
+
+# The server hashes the same canonical form: real path of the parent folder
+# plus the file name (resolves e.g. /var -> /private/var on macOS).
+dir=$(cd "$(dirname "$file")" 2>/dev/null && pwd -P) || dir=$(dirname "$file")
+canonical="$dir/$(basename "$file")"
+
+if command -v shasum >/dev/null 2>&1; then
+  hash=$(printf '%s' "$canonical" | shasum -a 256 | cut -c1-32)
+elif command -v sha256sum >/dev/null 2>&1; then
+  hash=$(printf '%s' "$canonical" | sha256sum | cut -c1-32)
+else
+  echo "quokka-toggle: need shasum or sha256sum on PATH" >&2
+  exit 1
+fi
+
+mkdir -p "$pause_dir"
+marker="$pause_dir/$hash"
+
+if [ -e "$marker" ]; then
+  rm -f "$marker"
+  echo "Quokka resumed for $file"
+else
+  printf '%s\n' "$file" > "$marker"
+  echo "Quokka paused for $file"
+fi

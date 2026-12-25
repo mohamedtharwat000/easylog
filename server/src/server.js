@@ -12,6 +12,8 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
+const os = require("node:os");
+const crypto = require("node:crypto");
 const { fork } = require("node:child_process");
 const { fileURLToPath } = require("node:url");
 const util = require("node:util");
@@ -40,6 +42,43 @@ const RUNNER_IDLE_MS = (() => {
   const raw = Number(process.env.QUOKKA_ZED_RUNNER_IDLE_MS);
   return Number.isFinite(raw) && raw > 0 ? raw : 30000;
 })();
+
+// Per-file pause markers are created/removed by `bin/quokka-toggle` (run from
+// a Zed task). While a document's marker exists its inline output is cleared
+// and nothing runs; removing the marker resumes it. Markers live outside Zed
+// so a paused file stays paused across editor restarts.
+const PAUSE_DIR = (() => {
+  const raw = process.env.QUOKKA_ZED_PAUSE_DIR;
+  return raw && raw.trim() ? raw.trim() : path.join(os.homedir(), ".quokka-zed", "paused");
+})();
+const PAUSE_POLL_MS = (() => {
+  const raw = Number(process.env.QUOKKA_ZED_PAUSE_POLL_MS);
+  return Number.isFinite(raw) && raw > 0 ? raw : 150;
+})();
+
+function pausePathCandidates(filename) {
+  const resolved = path.resolve(filename);
+  const candidates = new Set([resolved]);
+  try {
+    // Same canonical form as bin/quokka-toggle: real parent folder + name.
+    candidates.add(path.join(fs.realpathSync(path.dirname(resolved)), path.basename(resolved)));
+  } catch (error) {
+    // Directory unavailable (e.g. file not on disk yet); keep the resolved path.
+  }
+  return Array.from(candidates);
+}
+
+function pauseMarkerPath(canonicalPath) {
+  const key = crypto.createHash("sha256").update(canonicalPath, "utf8").digest("hex").slice(0, 32);
+  return path.join(PAUSE_DIR, key);
+}
+
+function isPausedOnDisk(filename) {
+  for (const candidate of pausePathCandidates(filename)) {
+    if (fs.existsSync(pauseMarkerPath(candidate))) return true;
+  }
+  return false;
+}
 
 const RUNNER_PATH = fs.existsSync(path.join(__dirname, "runner.cjs"))
   ? path.join(__dirname, "runner.cjs")
@@ -264,6 +303,7 @@ class Document {
     this.lineDetails = new Map();
     this.runner = null;
     this.lastActive = 0;
+    this.paused = false;
     this.setText(typeof text === "string" ? text : "");
   }
 
@@ -719,7 +759,60 @@ class QuokkaServer {
     this.exitRequested = false;
     this.shutdownRequested = false;
 
+    try {
+      fs.mkdirSync(PAUSE_DIR, { recursive: true });
+    } catch (error) {
+      log("unable to create pause directory:", error && error.message);
+    }
+    this.pauseTimer = setInterval(() => this.reconcilePausedDocs(), PAUSE_POLL_MS);
+    if (this.pauseTimer.unref) this.pauseTimer.unref();
+
     connection.onMessage((message) => this.handleMessage(message));
+  }
+
+  // -- Pausing (start/stop) per file ----------------------------------------
+
+  reconcilePausedDocs() {
+    for (const doc of Array.from(this.docs.values())) {
+      this.reconcilePaused(doc);
+    }
+  }
+
+  /**
+   * Sync a document's paused flag with the marker directory. Returns whether
+   * the document is paused. Pausing clears output and stops the runner;
+   * resuming schedules a fresh run.
+   */
+  reconcilePaused(doc) {
+    if (!doc || !this.docs.has(doc.uri)) return Boolean(doc && doc.paused);
+    const paused = isPausedOnDisk(doc.filename);
+    if (paused === doc.paused) return paused;
+    doc.paused = paused;
+    if (paused) {
+      this.pauseDoc(doc);
+    } else {
+      debugLog(`resumed ${path.basename(doc.filename)}`);
+      this.scheduleRun(doc, 0);
+    }
+    return paused;
+  }
+
+  pauseDoc(doc) {
+    if (doc.timer) {
+      clearTimeout(doc.timer);
+      doc.timer = null;
+    }
+    if (doc.run) {
+      doc.run.stale = true;
+      doc.run.settled = true;
+      doc.run = null;
+    }
+    if (doc.runner) {
+      doc.runner.destroy();
+      doc.runner = null;
+    }
+    this.clearDiagnostics(doc);
+    debugLog(`paused ${path.basename(doc.filename)}`);
   }
 
   runnerCwd(doc) {
@@ -767,6 +860,7 @@ class QuokkaServer {
 
   scheduleRun(doc, delay) {
     if (!doc || !this.docs.has(doc.uri)) return;
+    if (this.reconcilePaused(doc)) return;
     if (doc.timer) clearTimeout(doc.timer);
     const wait = Math.max(0, Number.isFinite(delay) ? delay : this.config.debounceMs);
     doc.timer = setTimeout(() => {
@@ -811,6 +905,7 @@ class QuokkaServer {
 
   startRun(doc) {
     if (!doc || !this.docs.has(doc.uri)) return;
+    if (this.reconcilePaused(doc)) return;
 
     const skipReason = this.shouldSkip(doc);
     if (skipReason) {
@@ -1130,6 +1225,10 @@ class QuokkaServer {
   }
 
   disposeAll() {
+    if (this.pauseTimer) {
+      clearInterval(this.pauseTimer);
+      this.pauseTimer = null;
+    }
     for (const doc of Array.from(this.docs.values())) {
       doc.dispose();
     }

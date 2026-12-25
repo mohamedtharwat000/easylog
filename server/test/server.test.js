@@ -4,6 +4,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 
 const {
@@ -27,6 +28,25 @@ async function withClient(t, options = {}) {
 
 function lineLength(text, line) {
   return text.split(/\r?\n/)[line].length;
+}
+
+const TOGGLE_SCRIPT = path.join(__dirname, "..", "..", "bin", "quokka-toggle");
+
+function makePauseDir(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "quokka-zed-pause-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function togglePause(pauseDir, filePath) {
+  return execFileSync("/bin/sh", [TOGGLE_SCRIPT, filePath], {
+    env: { ...process.env, QUOKKA_ZED_PAUSE_DIR: pauseDir },
+    encoding: "utf8",
+  });
+}
+
+function preview(diag) {
+  return String(diag.message).split("\n")[0];
 }
 
 function childPids(pid) {
@@ -571,6 +591,103 @@ test("stops an idle runner and restarts it on the next edit", async (t) => {
   );
   assert.equal(findDiagnostic(second, 0).message.split("\n")[0], "second = 2");
   assert.equal(childPids(client.server.pid).length, 1);
+});
+
+test("toggle task pauses a file, clears output and stops its runner, then resumes", async (t) => {
+  const pauseDir = makePauseDir(t);
+  const { client, project } = await withClient(t, {
+    initializationOptions: { debounceMs: 20 },
+    env: { QUOKKA_ZED_PAUSE_DIR: pauseDir, QUOKKA_ZED_PAUSE_POLL_MS: "20" },
+  });
+  const file = path.join(project, "pause.js");
+  const uri = client.didOpen(file, "const count = 1;\nconsole.log('hello');\n");
+  const first = await client.waitForDiagnostics(uri, (diags) =>
+    diags.some((diag) => preview(diag) === "count = 1"),
+  );
+  assert.equal(childPids(client.server.pid).length, 1);
+
+  togglePause(pauseDir, file);
+  const paused = await client.waitForDiagnostics(uri, (diags) => diags.length === 0, {
+    afterSeq: first.seq,
+  });
+  assert.equal(paused.diagnostics.length, 0);
+  assert.equal(childPids(client.server.pid).length, 0, "runner stops when paused");
+  assert.equal(await client.hover(uri, 0), null);
+
+  // Edits while paused produce no output and do not start a runner.
+  client.didChange(uri, "const count = 2;\nconsole.log('edited while paused');\n", 2);
+  await sleep(200);
+  assert.equal(client.diagnostics.get(uri).diagnostics.length, 0);
+  assert.equal(childPids(client.server.pid).length, 0);
+
+  // Resuming re-runs the latest text right away.
+  togglePause(pauseDir, file);
+  const resumed = await client.waitForDiagnostics(
+    uri,
+    (diags) =>
+      diags.some((diag) => preview(diag) === "count = 2") &&
+      diags.some((diag) => preview(diag) === "edited while paused"),
+    { afterSeq: paused.seq },
+  );
+  assert.equal(resumed.diagnostics.length, 2);
+  assert.equal(childPids(client.server.pid).length, 1);
+});
+
+test("a file paused before opening stays silent until resumed", async (t) => {
+  const pauseDir = makePauseDir(t);
+  const { client, project } = await withClient(t, {
+    initializationOptions: { debounceMs: 20 },
+    env: { QUOKKA_ZED_PAUSE_DIR: pauseDir, QUOKKA_ZED_PAUSE_POLL_MS: "20" },
+  });
+  const file = path.join(project, "pre-paused.js");
+  const text = "const early = 1;\n";
+  fs.writeFileSync(file, text, "utf8");
+  togglePause(pauseDir, file);
+
+  const uri = client.didOpen(file, text);
+  const quiet = await client.waitForDiagnostics(uri, (diags) => diags.length === 0);
+  await sleep(150);
+  assert.equal(client.diagnostics.get(uri).diagnostics.length, 0);
+  assert.equal(childPids(client.server.pid).length, 0);
+
+  togglePause(pauseDir, file);
+  const resumed = await client.waitForDiagnostics(
+    uri,
+    (diags) => diags.some((diag) => preview(diag) === "early = 1"),
+    { afterSeq: quiet.seq },
+  );
+  assert.equal(resumed.diagnostics.length, 1);
+});
+
+test("pausing cancels pending async output", async (t) => {
+  const pauseDir = makePauseDir(t);
+  const { client, project } = await withClient(t, {
+    initializationOptions: { debounceMs: 20 },
+    env: { QUOKKA_ZED_PAUSE_DIR: pauseDir, QUOKKA_ZED_PAUSE_POLL_MS: "20" },
+  });
+  const file = path.join(project, "async-pause.js");
+  const uri = client.didOpen(
+    file,
+    "const started = true;\nsetTimeout(() => console.log('late timer'), 120);\n",
+  );
+  const first = await client.waitForDiagnostics(uri, (diags) =>
+    diags.some((diag) => preview(diag) === "started = true"),
+  );
+
+  togglePause(pauseDir, file);
+  const paused = await client.waitForDiagnostics(uri, (diags) => diags.length === 0, {
+    afterSeq: first.seq,
+  });
+  const afterPauseSeq = client.seq;
+
+  await sleep(250);
+  assert.equal(client.diagnostics.get(uri).diagnostics.length, 0);
+  assert.equal(childPids(client.server.pid).length, 0);
+  const late = client.history
+    .filter((snapshot) => snapshot.seq > paused.seq && snapshot.seq <= afterPauseSeq)
+    .flatMap((snapshot) => snapshot.diagnostics)
+    .filter((diag) => preview(diag).includes("late timer"));
+  assert.deepEqual(late, []);
 });
 
 test("skips .d.ts declaration files", async (t) => {

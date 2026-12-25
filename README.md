@@ -15,6 +15,7 @@ A live JavaScript / TypeScript scratchpad for [Zed](https://zed.dev): run your f
 - **Async output** — `setTimeout`, `setInterval`, promises, `fetch`, and top-level `await` are tracked while the run is active.
 - **Errors where they happen** — syntax errors show a code frame; runtime errors are placed on the line that threw (red error diagnostic).
 - **Full detail on hover** — inline previews are compact; hover a line (or open the Problems panel) for the complete multi-line output.
+- **Start / stop per file** — pause live evaluation for the current file from Zed's command palette and resume it later; paused files show no inline output and run no code.
 
 Example output on a TypeScript file:
 
@@ -80,6 +81,57 @@ Open a `.js`, `.ts`, or `.tsx` file (or try `examples/demo.ts`). Within a moment
 ```
 
 Inline rendering uses the first line of a diagnostic message, which is why multi-event lines are compact previews. Hover the line to see the full output.
+
+## Start / stop on the current file
+
+Zed 1.33 extensions cannot register their own command-palette commands, so the per-file toggle is exposed as a **Zed task** instead:
+
+1. Open the file you want to pause or resume.
+2. Press `cmd-shift-p` (command palette) and run **`task: spawn`**.
+3. Pick **`Quokka: Toggle on Current File`**.
+
+Pausing clears that file's inline output, cancels its pending timers/results, and stops its runner process. Edits while paused produce no output. Running the same task again immediately re-runs the latest text and resumes live output. **`Quokka: Resume All Files`** removes all pause markers.
+
+Pause markers live in `~/.quokka-zed/paused/` (one small file per paused path), so a paused file stays paused across Zed restarts until you resume it. The underlying command is a standalone script and can also be run from a terminal:
+
+```sh
+/Users/mohamedtharwat000/zed-quokka/bin/quokka-toggle /absolute/path/to/file.ts
+```
+
+The tasks are defined in `~/.config/zed/tasks.json` (created for this machine). If you move this repository, update the path there. To copy the definition to another machine, add:
+
+```json
+[
+  {
+    "label": "Quokka: Toggle on Current File",
+    "command": "sh \"/absolute/path/to/zed-quokka/bin/quokka-toggle\" \"$ZED_FILE\"",
+    "reveal": "never",
+    "hide": "always",
+    "use_new_terminal": true,
+    "allow_concurrent_runs": true,
+    "shell": { "program": "sh" },
+    "show_summary": false,
+    "show_command": false
+  }
+]
+```
+
+The task runs only on macOS/Linux (it needs `/bin/sh` and `shasum` or `sha256sum`).
+
+### Optional keyboard shortcut
+
+To skip the palette, bind the task in `~/.config/zed/keymap.json` (pick a shortcut you do not use for anything else):
+
+```json
+[
+  {
+    "context": "Workspace",
+    "bindings": {
+      "cmd-alt-shift-q": ["task::Spawn", { "task_name": "Quokka: Toggle on Current File" }]
+    }
+  }
+]
+```
 
 ## Configuration
 
@@ -194,7 +246,7 @@ Output from module top-level evaluation is suppressed so importing a module does
 ```sh
 cd server
 npm ci
-npm test          # builds bundles and runs 35 unit + LSP integration tests
+npm test          # builds bundles and runs 43 unit + LSP integration tests
 npm run build     # bundles server.cjs and runner.cjs into server/dist
 ```
 
@@ -212,6 +264,7 @@ Project layout:
 extension.toml          Zed extension manifest ([lib] + language server registration)
 Cargo.toml / src/lib.rs Rust WASM extension (embeds server bundles, launches Node)
 extension.wasm          Built extension
+bin/quokka-toggle       Shell script that pauses/resumes one file (used by the Zed task)
 examples/               Small demo files (JS, TS, imports)
 server/src/instrument.js Babel instrumentation
 server/src/runner.js     VM runner, timers/fetch tracking, module loading
