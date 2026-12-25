@@ -1,0 +1,640 @@
+"use strict";
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { execFileSync } = require("node:child_process");
+const fs = require("node:fs");
+const path = require("node:path");
+
+const {
+  LspClient,
+  diagnosticText,
+  findDiagnostic,
+  makeProject,
+  sleep,
+} = require("./helpers");
+
+async function withClient(t, options = {}) {
+  const project = options.project || makeProject(options.files || {});
+  const client = new LspClient({ cwd: project, env: options.env });
+  t.after(async () => {
+    await client.stop();
+    fs.rmSync(project, { recursive: true, force: true });
+  });
+  const initResult = await client.initialize(options.initializationOptions);
+  return { client, project, initResult };
+}
+
+function lineLength(text, line) {
+  return text.split(/\r?\n/)[line].length;
+}
+
+function childPids(pid) {
+  try {
+    const output = execFileSync("pgrep", ["-P", String(pid)], { encoding: "utf8" }).trim();
+    return output ? output.split(/\s+/).map(Number) : [];
+  } catch (error) {
+    return [];
+  }
+}
+
+test("initialize advertises full sync, hover and server info", async (t) => {
+  const { initResult } = await withClient(t);
+  assert.equal(initResult.serverInfo.name, "quokka-zed");
+  assert.equal(initResult.capabilities.hoverProvider, true);
+  assert.equal(initResult.capabilities.textDocumentSync.openClose, true);
+  assert.equal(initResult.capabilities.textDocumentSync.change, 1);
+});
+
+test("shows values and console output as inline hint diagnostics", async (t) => {
+  const { client, project } = await withClient(t);
+  const file = path.join(project, "basic.js");
+  const source = [
+    "const count = 2;",
+    "const items = [1, 2, 3];",
+    "const doubled = items.map((n) => n * count);",
+    'console.log("doubled", doubled);',
+    "const total = doubled.reduce((a, b) => a + b, 0); console.log(total);",
+    "items.length;",
+  ].join("\n");
+  const uri = client.didOpen(file, source);
+
+  const snapshot = await client.waitForDiagnostics(uri, (diags) => diags.length === 6, {
+    minVersion: 1,
+  });
+  const diags = snapshot.diagnostics;
+
+  assert.equal(diags.length, 6);
+  for (const diag of diags) {
+    assert.equal(diag.severity, 4, "hints use severity 4");
+    assert.equal(diag.source, "Quokka");
+  }
+
+  const firstLines = diags.map((diag) => diag.message.split("\n")[0]);
+  assert.deepEqual(firstLines, [
+    "count = 2",
+    "items = [ 1, 2, 3 ]",
+    "doubled = [ 2, 4, 6 ]",
+    "doubled [ 2, 4, 6 ]",
+    "total = 12  │  12",
+    "3",
+  ]);
+
+  for (let line = 0; line < 6; line += 1) {
+    const diag = findDiagnostic(snapshot, line);
+    assert.ok(diag, `diagnostic present for line ${line}`);
+    assert.equal(diag.range.start.line, line);
+    assert.equal(diag.range.end.line, line);
+    assert.equal(diag.range.start.character, lineLength(source, line));
+    assert.equal(diag.range.end.character, lineLength(source, line));
+    assert.equal(diag.range.start.character, diag.range.end.character, "hint range is zero-width");
+  }
+
+  // Multi-event lines keep a machine-readable detail block for Problems/hover.
+  const grouped = findDiagnostic(snapshot, 4);
+  const detailLines = grouped.message.split("\n");
+  assert.equal(detailLines[0], "total = 12  │  12");
+  assert.ok(detailLines.includes("total = 12"));
+  assert.ok(detailLines.includes("[log] 12"));
+
+  const hover = await client.hover(uri, 4, 3);
+  assert.ok(hover, "hover returns content for a line with output");
+  assert.equal(hover.contents.kind, "markdown");
+  assert.match(hover.contents.value, /total = 12/);
+  assert.match(hover.contents.value, /\[log\] 12/);
+  assert.equal(hover.range.start.line, 4);
+  assert.equal(hover.range.start.character, 0);
+  assert.equal(hover.range.end.character, lineLength(source, 4));
+
+  // Hovering a line without any probes/logs returns null.
+  const file2 = path.join(project, "empty-line.js");
+  const uri2 = client.didOpen(file2, "function nothing() {\n  return 1;\n}\n");
+  await client.waitForDiagnostics(uri2, (d) => d.length === 0, { minVersion: 1 });
+  const emptyHover = await client.hover(uri2, 1, 0);
+  assert.equal(emptyHover, null);
+});
+
+test("caps inline items and numbers overflow on busy lines", async (t) => {
+  const { client, project } = await withClient(t, { initializationOptions: { debounceMs: 30 } });
+  const file = path.join(project, "busy.js");
+  const source = [
+    "let a = 1, b = 2, c = 3, d = 4, e = 5, f = 6, g = 7;",
+    'console.log("one"); console.log("two"); console.log("three");',
+  ].join("\n");
+  const uri = client.didOpen(file, source);
+
+  const snapshot = await client.waitForDiagnostics(uri, (diags) => diags.length === 2);
+  const line0 = findDiagnostic(snapshot, 0);
+  const firstLine = line0.message.split("\n")[0];
+  assert.match(firstLine, /a = 1  │  b = 2  │  c = 3  │  d = 4  │  e = 5  │  … \(\+2 more\)/);
+  assert.ok(line0.message.split("\n").includes("f = 6"));
+  assert.ok(line0.message.split("\n").includes("g = 7"));
+
+  const line1 = findDiagnostic(snapshot, 1);
+  assert.equal(
+    line1.message.split("\n")[0],
+    "one  │  two  │  three",
+  );
+  assert.deepEqual(
+    line1.message.split("\n").slice(1),
+    ["[log] one", "[log] two", "[log] three"],
+  );
+});
+
+test("dedupes identical inline output on the same line", async (t) => {
+  const { client, project } = await withClient(t, { initializationOptions: { debounceMs: 30 } });
+  const file = path.join(project, "dedupe.js");
+  const source = 'console.log("same"); console.log("same"); console.log("other");';
+  const uri = client.didOpen(file, source);
+
+  const snapshot = await client.waitForDiagnostics(uri, (diags) => diags.length === 1);
+  assert.equal(snapshot.diagnostics[0].message.split("\n")[0], "same  │  other");
+});
+
+test("supports TypeScript syntax, classes, enums and generics", async (t) => {
+  const { client, project } = await withClient(t, { initializationOptions: { debounceMs: 30 } });
+  const file = path.join(project, "typed.ts");
+  const source = [
+    "interface User { name: string; age?: number }",
+    "type Pair<T> = [T, T];",
+    "enum Color { Red, Green }",
+    "class Greeter {",
+    "  constructor(private prefix: string) {}",
+    "  greet(name: string): string { return `${this.prefix}, ${name}!`; }",
+    "}",
+    'const user: User = { name: "Ada", age: 36 };',
+    "const pair: Pair<number> = [1, 2];",
+    'const greeting = new Greeter("Hello").greet(user.name);',
+    "console.log(greeting, Color.Green, pair);",
+  ].join("\n");
+  const uri = client.didOpen(file, source);
+
+  const snapshot = await client.waitForDiagnostics(uri, (diags) => diags.length === 4);
+  assert.deepEqual(
+    snapshot.diagnostics.map((diag) => diag.message.split("\n")[0]),
+    [
+      "user = { name: 'Ada', age: 36 }",
+      "pair = [ 1, 2 ]",
+      "greeting = 'Hello, Ada!'",
+      "Hello, Ada! 1 [ 1, 2 ]",
+    ],
+  );
+  assert.equal(findDiagnostic(snapshot, 0), undefined, "type-only lines produce no diagnostics");
+  assert.equal(await client.hover(uri, 0, 0), null, "type-only lines have no hover");
+  const hover = await client.hover(uri, 9, 0);
+  assert.match(hover.contents.value, /greeting = 'Hello, Ada!'/);
+});
+
+test("transforms and runs TSX with a JSX runtime", async (t) => {
+  const files = {
+    "node_modules/react/package.json": JSON.stringify({
+      name: "react",
+      version: "0.0.0",
+      main: "index.js",
+    }),
+    "node_modules/react/index.js":
+      'module.exports = { createElement: () => { throw new Error("classic runtime should not be used"); } };\n',
+    "node_modules/react/jsx-runtime.js":
+      'function jsx(type, props) { return { type, props }; }\nmodule.exports = { jsx, jsxs: jsx, Fragment: Symbol.for("react.fragment") };\n',
+  };
+  const { client, project } = await withClient(t, {
+    files,
+    initializationOptions: { debounceMs: 30 },
+  });
+  const file = path.join(project, "component.tsx");
+  const source = [
+    'const name: string = "Zed";',
+    'const element = <h1 className="title">Hello {name}</h1>;',
+    'console.log(element.type, element.props.className, element.props.children);',
+  ].join("\n");
+  const uri = client.didOpen(file, source);
+
+  const snapshot = await client.waitForDiagnostics(uri, (diags) => diags.length === 3);
+  const element = findDiagnostic(snapshot, 1);
+  assert.equal(
+    element.message.split("\n")[0],
+    "element = { type: 'h1', props: { className: 'title', children: [ 'Hello ', 'Zed' ] } }",
+  );
+  const log = findDiagnostic(snapshot, 2);
+  assert.equal(log.message.split("\n")[0], "h1 title [ 'Hello ', 'Zed' ]");
+});
+
+test("reports runtime errors as error diagnostics with a range and stack", async (t) => {
+  const { client, project } = await withClient(t, { initializationOptions: { debounceMs: 30 } });
+  const file = path.join(project, "boom.js");
+  const source = [
+    "const a = 1;",
+    "const b = 2;",
+    "const obj = null;",
+    "obj.missing();",
+    'console.log("unreachable");',
+  ].join("\n");
+  const uri = client.didOpen(file, source);
+
+  const snapshot = await client.waitForDiagnostics(uri, (diags) =>
+    diags.some((diag) => diag.severity === 1),
+  );
+  const hints = snapshot.diagnostics.filter((diag) => diag.severity === 4);
+  assert.deepEqual(
+    hints.map((diag) => diag.message.split("\n")[0]),
+    ["a = 1", "b = 2", "obj = null"],
+  );
+
+  const error = snapshot.diagnostics.find((diag) => diag.severity === 1);
+  assert.equal(error.source, "Quokka");
+  assert.equal(error.range.start.line, 3);
+  assert.ok(
+    error.range.end.line > error.range.start.line || error.range.end.character > error.range.start.character,
+    "error diagnostic has a non-empty range for the squiggle",
+  );
+  const firstLine = error.message.split("\n")[0];
+  assert.match(firstLine, /^TypeError: Cannot read properties of null/);
+  assert.match(error.message, /boom\.js/);
+  assert.ok(!diagnosticText(snapshot).includes("unreachable"), "code after the throw did not run");
+
+  const hover = await client.hover(uri, 3, 0);
+  assert.match(hover.contents.value, /TypeError/);
+});
+
+test("attributes errors to the right line when probes and logs share lines", async (t) => {
+  const { client, project } = await withClient(t, { initializationOptions: { debounceMs: 30 } });
+  const file = path.join(project, "line-map.js");
+  const source = [
+    'console.log("first"); console.log("second");',
+    "const obj = {};",
+    'console.log("value", obj.missing.deep);',
+    "const after = 1;",
+  ].join("\n");
+  const uri = client.didOpen(file, source);
+
+  const snapshot = await client.waitForDiagnostics(uri, (diags) =>
+    diags.some((diag) => diag.severity === 1),
+  );
+  const error = snapshot.diagnostics.find((diag) => diag.severity === 1);
+  assert.equal(error.range.start.line, 2);
+  assert.match(
+    error.message.split("\n")[0],
+    /^TypeError: Cannot read properties of undefined \(reading 'deep'\)/,
+  );
+  assert.ok(findDiagnostic(snapshot, 0).message.includes("first"));
+  assert.equal(findDiagnostic(snapshot, 1).message.split("\n")[0], "obj = {}");
+  assert.equal(findDiagnostic(snapshot, 2).severity, 1);
+  assert.equal(findDiagnostic(snapshot, 3), undefined, "statements after the error do not run");
+});
+
+test("reports syntax errors with a code frame", async (t) => {
+  const { client, project } = await withClient(t, { initializationOptions: { debounceMs: 30 } });
+  const file = path.join(project, "syntax.js");
+  const source = ["const ok = 1;", "const broken = ;", "const after = 2;"].join("\n");
+  const uri = client.didOpen(file, source);
+
+  const snapshot = await client.waitForDiagnostics(uri, (diags) =>
+    diags.some((diag) => diag.severity === 1 && /^SyntaxError:/.test(diag.message)),
+  );
+  const error = snapshot.diagnostics.find((diag) => diag.severity === 1);
+  assert.equal(error.range.start.line, 1);
+  assert.match(error.message, /^SyntaxError:/);
+  assert.match(error.message, /const broken = ;/);
+  assert.equal(findDiagnostic(snapshot, 0), undefined, "no code executes when parsing fails");
+});
+
+test("streams async output including timers and top-level await", async (t) => {
+  const { client, project } = await withClient(t, { initializationOptions: { debounceMs: 30 } });
+  const file = path.join(project, "async.js");
+  const source = [
+    'const start = "go";',
+    'console.log("sync");',
+    "setTimeout(() => {",
+    '  console.log("timer fired");',
+    "}, 60);",
+    "async function work() {",
+    "  await new Promise((resolve) => setTimeout(resolve, 80));",
+    '  console.log("awaited");',
+    "  return 42;",
+    "}",
+    "const answer = await work();",
+    'console.log("answer", answer);',
+  ].join("\n");
+  const uri = client.didOpen(file, source);
+
+  const snapshot = await client.waitForDiagnostics(
+    uri,
+    (diags) => {
+      const last = diags.find((diag) => diag.range.start.line === 11);
+      return Boolean(last && last.message.includes("answer 42"));
+    },
+    { timeoutMs: 8000 },
+  );
+
+  assert.equal(findDiagnostic(snapshot, 0).message.split("\n")[0], "start = 'go'");
+  assert.equal(findDiagnostic(snapshot, 1).message.split("\n")[0], "sync");
+  assert.equal(findDiagnostic(snapshot, 3).message.split("\n")[0], "timer fired");
+  assert.equal(findDiagnostic(snapshot, 7).message.split("\n")[0], "awaited");
+  assert.equal(findDiagnostic(snapshot, 10).message.split("\n")[0], "answer = 42");
+  assert.equal(findDiagnostic(snapshot, 11).message.split("\n")[0], "answer 42");
+  assert.equal(
+    snapshot.diagnostics.some((diag) => diag.severity === 1),
+    false,
+    "async run completes without error",
+  );
+
+  // Give the runner time to settle; nothing else (like a timeout notice) should appear.
+  await sleep(150);
+  const final = client.diagnostics.get(uri);
+  assert.ok(!diagnosticText(final).includes("timed out"));
+  assert.ok(!diagnosticText(final).includes("stopped waiting"));
+});
+
+test("kills stuck synchronous code after syncTimeoutMs and recovers on edit", async (t) => {
+  const { client, project } = await withClient(t, {
+    initializationOptions: { debounceMs: 30, syncTimeoutMs: 350, timeoutMs: 2000 },
+  });
+  const file = path.join(project, "loop.js");
+  const uri = client.didOpen(file, "const before = 1;\nwhile (true) {}\n");
+
+  const timedOut = await client.waitForDiagnostics(
+    uri,
+    (diags) => diags.some((diag) => diag.severity === 1 && diag.message.includes("Execution timed out after 350ms")),
+    { timeoutMs: 5000 },
+  );
+  const error = timedOut.diagnostics.find((diag) => diag.severity === 1);
+  assert.match(error.message.split("\n")[0], /Execution timed out after 350ms/);
+  assert.match(error.message, /infinite loop|blocking/i);
+
+  const previousSeq = timedOut.seq;
+  client.didChange(uri, "const after = 123;", 2);
+  const recovered = await client.waitForDiagnostics(
+    uri,
+    (diags) => diags.length === 1 && diags[0].severity === 4 && diags[0].message.startsWith("after = 123"),
+    { minVersion: 2, afterSeq: previousSeq, timeoutMs: 6000 },
+  );
+  assert.equal(recovered.version, 2);
+  assert.equal(recovered.diagnostics.length, 1);
+});
+
+test("times out a never-resolving top-level await with timeoutMs", async (t) => {
+  const { client, project } = await withClient(t, {
+    initializationOptions: { debounceMs: 30, timeoutMs: 400, syncTimeoutMs: 1500 },
+  });
+  const file = path.join(project, "hang.js");
+  const source = [
+    "const started = 1;",
+    "await new Promise(() => {});",
+    'console.log("never");',
+  ].join("\n");
+  const uri = client.didOpen(file, source);
+
+  const snapshot = await client.waitForDiagnostics(
+    uri,
+    (diags) => diags.some((diag) => diag.severity === 1 && diag.message.includes("top-level code did not finish")),
+    { timeoutMs: 5000 },
+  );
+  const error = snapshot.diagnostics.find((diag) => diag.severity === 1);
+  assert.equal(error.range.start.line, 0);
+  assert.match(error.message.split("\n")[0], /Execution timed out after 400ms/);
+  assert.match(error.message, /started = 1/);
+  assert.ok(!diagnosticText(snapshot).includes("never"));
+});
+
+test("debounces rapid edits so only the final version is evaluated", async (t) => {
+  const { client, project } = await withClient(t, {
+    initializationOptions: { debounceMs: 220 },
+  });
+  const file = path.join(project, "debounce.js");
+  const uri = client.didOpen(file, "const value = 1;\n");
+
+  for (let version = 2; version <= 5; version += 1) {
+    await sleep(35);
+    client.didChange(uri, `const value = ${version};\n`, version);
+  }
+
+  const snapshot = await client.waitForDiagnostics(
+    uri,
+    (diags) => diags.length === 1 && diags[0].message.split("\n")[0] === "value = 5",
+    { minVersion: 5, timeoutMs: 6000 },
+  );
+  assert.equal(snapshot.version, 5);
+
+  await sleep(120);
+  const evaluatedTexts = client.history
+    .filter((snap) => snap.uri === uri && snap.diagnostics.length > 0)
+    .map(diagnosticText);
+  assert.ok(evaluatedTexts.length >= 1);
+  for (const text of evaluatedTexts) {
+    assert.ok(text.includes("value = 5"), `unexpected intermediate evaluation output: ${text}`);
+  }
+  assert.ok(!evaluatedTexts.some((text) => /value = [1-4]/.test(text)));
+});
+
+test("resolves local TypeScript imports and suppresses module top-level logs", async (t) => {
+  const files = {
+    "math.ts": [
+      'console.log("math module loaded");',
+      "export interface Point { x: number; y: number }",
+      "export function distance(a: Point, b: Point): number {",
+      "  return Math.hypot(a.x - b.x, a.y - b.y);",
+      "}",
+      "export function shout(msg: string): string {",
+      '  console.log("shouting", msg);',
+      "  return msg.toUpperCase();",
+      "}",
+      "export const unit = 5;",
+    ].join("\n"),
+    "main.ts": [
+      'import { distance, unit, shout } from "./math";',
+      "const p = { x: 0, y: 0 };",
+      "const q = { x: 3, y: 4 };",
+      "const d = distance(p, q);",
+      'const loud = shout("hi");',
+      'console.log("distance", d, unit);',
+    ].join("\n"),
+  };
+  const { client, project } = await withClient(t, { files, initializationOptions: { debounceMs: 30 } });
+  const file = path.join(project, "main.ts");
+  const uri = client.didOpen(file, fs.readFileSync(file, "utf8"));
+
+  const snapshot = await client.waitForDiagnostics(uri, (diags) => {
+    const last = diags.find((diag) => diag.range.start.line === 5);
+    return Boolean(last && last.message.includes("distance 5 5"));
+  });
+  const text = diagnosticText(snapshot);
+  assert.ok(!text.includes("math module loaded"), "top-level logs in imported modules are suppressed");
+  assert.equal(findDiagnostic(snapshot, 0), undefined);
+  assert.equal(findDiagnostic(snapshot, 1).message.split("\n")[0], "p = { x: 0, y: 0 }");
+  assert.equal(findDiagnostic(snapshot, 2).message.split("\n")[0], "q = { x: 3, y: 4 }");
+  assert.equal(findDiagnostic(snapshot, 3).message.split("\n")[0], "d = 5");
+  assert.equal(
+    findDiagnostic(snapshot, 4).message.split("\n")[0],
+    "shouting hi  │  loud = 'HI'",
+  );
+  assert.equal(findDiagnostic(snapshot, 5).message.split("\n")[0], "distance 5 5");
+});
+
+test("supports incremental content changes", async (t) => {
+  const { client, project } = await withClient(t, { initializationOptions: { debounceMs: 30 } });
+  const file = path.join(project, "incremental.js");
+  const source = "const a = 1;\nconst b = 2;\n";
+  const uri = client.didOpen(file, source);
+  const first = await client.waitForDiagnostics(uri, (diags) => diags.length === 2);
+
+  client.didChangeIncremental(
+    uri,
+    { start: { line: 1, character: 10 }, end: { line: 1, character: 11 } },
+    "42",
+    2,
+  );
+  const second = await client.waitForDiagnostics(
+    uri,
+    (diags) => Boolean(findDiagnostic({ diagnostics: diags }, 1)?.message.startsWith("b = 42")),
+    { minVersion: 2, afterSeq: first.seq },
+  );
+  assert.equal(findDiagnostic(second, 1).message.split("\n")[0], "b = 42");
+});
+
+test("honors showValues and updates configuration at runtime", async (t) => {
+  const { client, project } = await withClient(t, {
+    initializationOptions: { "quokka-zed": { showValues: false }, debounceMs: 30 },
+  });
+  const file = path.join(project, "config.js");
+  const uri = client.didOpen(file, 'const hidden = 1;\nconsole.log("visible");\n');
+
+  const hidden = await client.waitForDiagnostics(uri, (diags) => diags.length === 1);
+  assert.equal(hidden.diagnostics[0].message.split("\n")[0], "visible");
+
+  client.didChangeConfiguration({ "quokka-zed": { showValues: true, debounceMs: 30 } });
+  const shown = await client.waitForDiagnostics(
+    uri,
+    (diags) => diags.length === 2 && diags.some((diag) => diag.message.startsWith("hidden = 1")),
+    { afterSeq: hidden.seq },
+  );
+  assert.equal(findDiagnostic(shown, 0).message.split("\n")[0], "hidden = 1");
+  assert.equal(findDiagnostic(shown, 1).message.split("\n")[0], "visible");
+});
+
+test("bounds live runner processes and restarts evicted runners on edit", async (t) => {
+  const { client, project } = await withClient(t, {
+    initializationOptions: { debounceMs: 20, maxRunners: 1 },
+  });
+  const names = ["alpha", "beta", "gamma"];
+  const files = ["a.js", "b.js", "c.js"].map((name) => path.join(project, name));
+  const uris = files.map((file, index) =>
+    client.didOpen(
+      file,
+      `const ${names[index]} = ${index + 1};\nsetTimeout(() => console.log("timer ${index}"), 800);\n`,
+    ),
+  );
+
+  // Only the most recent document keeps a runner process; older runs are
+  // stopped as soon as another document needs the runner slot.
+  const gamma = await client.waitForDiagnostics(uris[2], (diags) =>
+    diags.some((diag) => diag.message.startsWith("gamma = 3")),
+  );
+  assert.ok(gamma.seq > 0);
+  await sleep(150);
+  assert.equal(childPids(client.server.pid).length, 1);
+
+  // Editing an evicted document starts a fresh runner and evicts another one.
+  const afterSeq = client.seq;
+  client.didChange(uris[0], "const alpha = 10;\nconsole.log('alpha edited');\n", 2);
+  const edited = await client.waitForDiagnostics(
+    uris[0],
+    (diags) =>
+      diags.some((diag) => diag.message.startsWith("alpha = 10")) &&
+      diags.some((diag) => diag.message.startsWith("alpha edited")),
+    { afterSeq },
+  );
+  assert.equal(findDiagnostic(edited, 0).message.split("\n")[0], "alpha = 10");
+  assert.equal(findDiagnostic(edited, 1).message.split("\n")[0], "alpha edited");
+  await sleep(150);
+  assert.equal(childPids(client.server.pid).length, 1);
+});
+
+test("stops an idle runner and restarts it on the next edit", async (t) => {
+  const { client, project } = await withClient(t, {
+    initializationOptions: { debounceMs: 20 },
+    env: { QUOKKA_ZED_RUNNER_IDLE_MS: "120" },
+  });
+  const file = path.join(project, "idle.js");
+  const uri = client.didOpen(file, "const first = 1;\n");
+  const first = await client.waitForDiagnostics(uri, (diags) =>
+    diags.some((diag) => diag.message.startsWith("first = 1")),
+  );
+
+  await sleep(450);
+  assert.equal(childPids(client.server.pid).length, 0, "idle runner process exits");
+
+  client.didChange(uri, "const second = 2;\n", 2);
+  const second = await client.waitForDiagnostics(
+    uri,
+    (diags) => diags.some((diag) => diag.message.startsWith("second = 2")),
+    { afterSeq: first.seq },
+  );
+  assert.equal(findDiagnostic(second, 0).message.split("\n")[0], "second = 2");
+  assert.equal(childPids(client.server.pid).length, 1);
+});
+
+test("skips .d.ts declaration files", async (t) => {
+  const { client, project } = await withClient(t, { initializationOptions: { debounceMs: 20 } });
+  const file = path.join(project, "types.d.ts");
+  const uri = client.didOpen(file, "declare const x: number;\nexport {};\n");
+  const snapshot = await client.waitForDiagnostics(uri, (diags) => diags.length === 0, { minVersion: 1 });
+  assert.equal(snapshot.diagnostics.length, 0);
+  assert.equal(await client.hover(uri, 0, 0), null);
+});
+
+test("clears diagnostics when the document closes and shuts down cleanly", async (t) => {
+  const { client, project } = await withClient(t, { initializationOptions: { debounceMs: 30 } });
+  const file = path.join(project, "close.js");
+  const uri = client.didOpen(file, "const value = 1;\n");
+  const snapshot = await client.waitForDiagnostics(uri, (diags) => diags.length === 1);
+  assert.equal(snapshot.diagnostics[0].message.split("\n")[0], "value = 1");
+
+  client.didClose(uri);
+  const cleared = await client.waitForDiagnostics(uri, (diags) => diags.length === 0, {
+    afterSeq: snapshot.seq,
+  });
+  assert.equal(cleared.diagnostics.length, 0);
+  assert.equal(await client.hover(uri, 0, 0), null);
+
+  await client.stop();
+  const exit = await client.exitPromise;
+  assert.equal(exit.code, 0);
+});
+
+test("unknown requests return MethodNotFound", async (t) => {
+  const { client } = await withClient(t);
+  await assert.rejects(
+    () => client.request("quokka/doesNotExist", {}),
+    (error) => error.code === -32601,
+  );
+});
+
+test("reports a helpful error when code throws in a timer callback", async (t) => {
+  const { client, project } = await withClient(t, { initializationOptions: { debounceMs: 30 } });
+  const file = path.join(project, "timer-error.js");
+  const source = [
+    'console.log("start");',
+    "setTimeout(() => {",
+    '  throw new RangeError("timer boom");',
+    "}, 20);",
+    "setTimeout(() => {",
+    '  console.log("still alive");',
+    "}, 60);",
+  ].join("\n");
+  const uri = client.didOpen(file, source);
+
+  const snapshot = await client.waitForDiagnostics(
+    uri,
+    (diags) => {
+      const error = diags.find((diag) => diag.severity === 1);
+      const alive = diags.find((diag) => diag.range.start.line === 5);
+      return Boolean(error && alive && alive.message.includes("still alive"));
+    },
+    { timeoutMs: 6000 },
+  );
+  const error = snapshot.diagnostics.find((diag) => diag.severity === 1);
+  assert.match(error.message.split("\n")[0], /^RangeError: timer boom/);
+  assert.equal(error.range.start.line, 2, "points at the throw inside the callback");
+  assert.ok(findDiagnostic(snapshot, 0).message.includes("start"));
+  assert.ok(findDiagnostic(snapshot, 5).message.includes("still alive"), "other timers keep running");
+});

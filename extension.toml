@@ -1,0 +1,20 @@
+id = "quokka-zed"
+name = "Quokka for Zed"
+version = "0.1.0"
+schema_version = 1
+authors = ["Mohamed Tharwat"]
+description = "Live JavaScript and TypeScript scratchpad: runs your file as you type and shows logs and values inline."
+repository = "https://github.com/mohamedtharwat000/zed-quokka"
+
+[lib]
+kind = "Rust"
+version = "0.7.0"
+
+[language_servers.quokka-zed]
+name = "Quokka"
+languages = ["JavaScript", "TypeScript", "TSX"]
+
+[language_servers.quokka-zed.language_ids]
+"JavaScript" = "javascript"
+"TypeScript" = "typescript"
+"TSX" = "typescriptreact"

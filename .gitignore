@@ -1,0 +1,6 @@
+target/
+extension.wasm
+server/node_modules/
+server/dist/
+.DS_Store
+*.log

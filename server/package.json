@@ -1,0 +1,27 @@
+{
+  "name": "quokka-zed-server",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Language server and live evaluator used by the Quokka for Zed extension.",
+  "license": "MIT",
+  "main": "src/server.js",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "npm run build && node --test test/*.test.js",
+    "start": "node src/server.js"
+  },
+  "dependencies": {
+    "@babel/core": "^7.29.21",
+    "@babel/plugin-transform-modules-commonjs": "^7.29.17",
+    "@babel/preset-react": "^7.29.17",
+    "@babel/preset-typescript": "^7.29.17",
+    "@babel/traverse": "^7.29.20",
+    "@babel/types": "^7.29.20"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  }
+}

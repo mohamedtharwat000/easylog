@@ -1,0 +1,225 @@
+# Quokka for Zed
+
+A live JavaScript / TypeScript scratchpad for [Zed](https://zed.dev): run your file as you type and see variables, expression values, and `console` output inline, Quokka-style.
+
+> **Unofficial project.** This is not affiliated with or endorsed by Quokka or Wallaby.js. It is an independent extension that brings a similar workflow to Zed.
+
+![status](https://img.shields.io/badge/status-experimental-orange)
+
+## Features
+
+- **Live values inline** — variable declarations, destructuring, and expression statements show their current values at the end of the line.
+- **Console output inline** — `console.log`, `warn`, `error`, `info`, `debug`, `table`, and other methods are shown on the line that called them.
+- **JavaScript, TypeScript, and TSX** — types, interfaces, enums, classes, generics, and JSX are stripped/transformed on the fly, no build step or config needed.
+- **Local imports work** — relative `import`/`require` of `.ts`, `.tsx`, `.js`, `.jsx`, `.json`, and packages from `node_modules` are resolved from the file's location.
+- **Async output** — `setTimeout`, `setInterval`, promises, `fetch`, and top-level `await` are tracked while the run is active.
+- **Errors where they happen** — syntax errors show a code frame; runtime errors are placed on the line that threw (red error diagnostic).
+- **Full detail on hover** — inline previews are compact; hover a line (or open the Problems panel) for the complete multi-line output.
+
+Example output on a TypeScript file:
+
+```ts
+const user = { name: "Ada", langs: ["TypeScript", "Rust"] };   // user = { name: 'Ada', langs: [...] }
+const doubled = [1, 2, 3].map((n) => n * 2);                  // doubled = [ 2, 4, 6 ]
+console.log("total", doubled.length);                         // total 3
+```
+
+Each preview appears after the code as an inline hint diagnostic. Lines with several events are joined with `  │  `, deduplicated, and capped at 5 items (`… (+N more)`).
+
+## Requirements
+
+- **Zed 1.33.0 or newer** (built and tested against Zed 1.33.0 / extension API `0.7.0`).
+- **Node.js 20+** reachable by Zed. Zed's managed Node runtime is preferred; if unavailable, `node` must be on your shell `PATH`.
+- Only when building from source: **Rust** with the `wasm32-wasip2` target, and **npm**.
+
+## Installation
+
+### Use the copy in this repository (already linked on this machine)
+
+The extension is installed as a Zed dev extension — Zed's `extensions/installed/quokka-zed` is a symlink to this folder. To check or re-link it manually:
+
+```sh
+ln -sfn /Users/mohamedtharwat000/zed-quokka \
+  "$HOME/Library/Application Support/Zed/extensions/installed/quokka-zed"
+```
+
+Then reload extensions from Zed's command palette (`zed: reload extensions`). If a window was already open, restart Zed (or open the project in a new window) so the language server is registered for that project.
+
+### Install as a dev extension from Zed
+
+1. Build the bundled language server:
+
+   ```sh
+   cd server
+   npm ci
+   npm run build
+   ```
+
+2. Make sure `cargo` is on Zed's `PATH` and the WASI target is installed:
+
+   ```sh
+   rustup target add wasm32-wasip2
+   ```
+
+3. In Zed: open the command palette and run **`zed: install dev extension`**, then choose this folder.
+
+Zed compiles the Rust extension (`src/lib.rs`) and embeds the built server bundles into the WASM module. Because the bundles are embedded at compile time, after changing anything under `server/` run `npm run build` and then rebuild the extension (for example with **`zed: rebuild dev extension`**, or by running `cargo build --target wasm32-wasip2 --release` and copying `target/wasm32-wasip2/release/quokka_zed.wasm` to `extension.wasm`).
+
+### Verify it is running
+
+Open a `.js`, `.ts`, or `.tsx` file (or try `examples/demo.ts`). Within a moment after typing, values appear at the end of lines. In `~/.config/zed/settings.json`, make sure inline diagnostics are on (they usually are by default):
+
+```json
+{
+  "diagnostics": {
+    "inline": {
+      "enabled": true
+    }
+  }
+}
+```
+
+Inline rendering uses the first line of a diagnostic message, which is why multi-event lines are compact previews. Hover the line to see the full output.
+
+## Configuration
+
+All settings are optional and live under `lsp.quokka-zed.settings`:
+
+```json
+{
+  "lsp": {
+    "quokka-zed": {
+      "settings": {
+        "debounceMs": 300,
+        "timeoutMs": 5000,
+        "syncTimeoutMs": 3000,
+        "showValues": true,
+        "maxFileSizeBytes": 524288,
+        "maxRunners": 2
+      }
+    }
+  }
+}
+```
+
+| Setting | Default | Description |
+| --- | --- | --- |
+| `debounceMs` | `300` | Delay after a change before re-running (0–5000 ms). |
+| `timeoutMs` | `5000` | How long to wait for top-level code and background async work (200–60000 ms). |
+| `syncTimeoutMs` | `3000` | Watchdog for blocking synchronous code such as an infinite loop (250–60000 ms). |
+| `showValues` | `true` | Show value probes for declarations and expressions. Set to `false` to show only console output and errors. |
+| `maxFileSizeBytes` | `524288` | Files larger than this are skipped (1 KiB–10 MiB). |
+| `maxRunners` | `2` | Maximum number of live runner processes per workspace (1–16). Runners for the least recently edited documents are stopped when the limit is reached; their last inline output stays until the next edit restarts a runner. |
+
+Runner processes also exit after 30 seconds without a run (`QUOKKA_ZED_RUNNER_IDLE_MS` overrides this for testing), so opening many JavaScript/TypeScript tabs does not keep one Node process per tab alive indefinitely. A fresh runner starts automatically on the next edit, and previously published values remain visible until then.
+
+Settings nested under a `"quokka-zed"` or `"quokkaZed"` key are also accepted.
+
+### Binary overrides
+
+The extension honors Zed's standard `lsp.quokka-zed.binary` overrides:
+
+```json
+{
+  "lsp": {
+    "quokka-zed": {
+      "binary": {
+        "path": "/absolute/path/to/node",
+        "arguments": ["/absolute/path/to/quokka-zed-server.cjs"],
+        "env": { "QUOKKA_ZED_DEBUG_LOG": "/tmp/quokka-zed.log" }
+      }
+    }
+  }
+}
+```
+
+- `path` overrides the Node.js executable (defaults to Zed's Node runtime, then `node` from the shell environment).
+- `arguments` overrides the server entry arguments; normally leave this unset.
+- `env` adds environment variables. `QUOKKA_ZED_DEBUG_LOG=/path/to/file` writes a trace of LSP messages, runs, and published diagnostics to that file — useful when debugging inside Zed, where language-server stderr is hard to see.
+
+### Turning it off for some languages
+
+The server starts automatically for JavaScript, TypeScript, and TSX. To keep it installed but disabled for a language, exclude it in your language server list:
+
+```json
+{
+  "languages": {
+    "JavaScript": { "language_servers": ["!quokka-zed", "..."] },
+    "TypeScript": { "language_servers": ["!quokka-zed", "..."] },
+    "TSX": { "language_servers": ["!quokka-zed", "..."] }
+  }
+}
+```
+
+## How it works
+
+```
+Zed ──LSP──▶ Rust extension (WASM)
+                │  spawns Node with embedded server bundle
+                ▼
+         LSP server (server/src/server.js) ──fork──▶ runner process (runner.js)
+                │                                       │
+                │  publishes textDocument/publishDiagnostics (one per line)
+                ▼                                       ▼
+         inline hints + hover                    Babel-instrumented code runs in a vm context
+```
+
+- **Instrumentation** (`server/src/instrument.js`): the file is parsed with Babel (TypeScript + React presets, CommonJS module transform). Value probes are inserted after variable declarations and expression statements; `console.*` calls are wrapped. Generated code keeps one line per source line where possible so runtime errors map back to the right row.
+- **Runner** (`server/src/runner.js`): a persistent child process per document executes the transformed code inside a fresh `vm` context. It provides a custom `require` for relative TS/JS/JSON modules and packages, wraps timers and `fetch` so pending async work can be tracked, enforces the async window, and is killed/restarted after blocking synchronous code hits the watchdog.
+- **Server** (`server/src/server.js`): debounces edits, keeps one runner per open document, turns events into hint diagnostics (one per line, zero-width at end of line), uses error diagnostics for runtime/syntax errors, and answers hover requests with the full output for the line.
+- **Extension** (`src/lib.rs`): registers the `quokka-zed` language server for `JavaScript`, `TypeScript`, and `TSX`, resolves Node via `zed::node_binary_path()` with a fallback to `node` in the worktree shell, and writes the embedded server bundles into Zed's extension work directory.
+
+Output from module top-level evaluation is suppressed so importing a module does not spam values; logs from functions defined in imported modules are attributed to the calling line in the main file.
+
+## Security and privacy
+
+**This extension executes your code automatically as you open and edit files**, including top-level code and imported modules, just like Quokka does in VS Code. It also allows code to use `fetch`/network access and normal Node APIs available in the runner.
+
+- Only open and edit code you trust. Do not use this on untrusted repositories.
+- The `vm` context and timeouts are reliability features, **not a security sandbox**.
+- Prefer disabling the server for languages or removing the extension if you do not want automatic evaluation.
+
+## Limitations
+
+- This is a focused Quokka-style tool, not a full Quokka/Wallaby replacement: no coverage gutter, no inline timing/profiling, no debugger integration, no npm auto-install.
+- Inline output is rendered as diagnostics, so only the first line of a message is visible inline; hover or the Problems panel shows the rest. Very long values are truncated in previews (inspect depth 5, strings/arrays capped, 240-char inline preview).
+- To keep the editor responsive, a run records at most 40 events per line and 5000 events overall; output beyond that is suppressed with a notice.
+- Async output is collected only until the run settles, capped by `timeoutMs` (default 5 s). Timers or requests still pending after that are cancelled.
+- TSX uses Babel's automatic JSX runtime (`react/jsx-runtime`), so `react` must be installed in the project for TSX files to run. Plain TS/JS with JSX-like generics is unaffected.
+- Syntax/runtime line mapping is approximate for unusual constructs (multiple statements per line, non-ASCII text, generated helpers); values shown are from the most recent completed run, and stale output is cleared as you type.
+- Zed's own TypeScript language server (`vtsls`) continues to run alongside this one; both may contribute diagnostics.
+
+## Development
+
+```sh
+cd server
+npm ci
+npm test          # builds bundles and runs 35 unit + LSP integration tests
+npm run build     # bundles server.cjs and runner.cjs into server/dist
+```
+
+Rebuild the extension WASM after changing the server:
+
+```sh
+cd server && npm run build && cd ..
+cargo build --target wasm32-wasip2 --release
+cp target/wasm32-wasip2/release/quokka_zed.wasm extension.wasm
+```
+
+Project layout:
+
+```
+extension.toml          Zed extension manifest ([lib] + language server registration)
+Cargo.toml / src/lib.rs Rust WASM extension (embeds server bundles, launches Node)
+extension.wasm          Built extension
+examples/               Small demo files (JS, TS, imports)
+server/src/instrument.js Babel instrumentation
+server/src/runner.js     VM runner, timers/fetch tracking, module loading
+server/src/server.js     LSP server, diagnostics, hover, config
+server/src/format.js     Value/console formatting
+server/test/             Node test suite (instrumentation + end-to-end LSP over stdio)
+```
+
+## License
+
+MIT — see [LICENSE](LICENSE).
