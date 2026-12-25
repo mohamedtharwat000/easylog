@@ -798,10 +798,13 @@ function isDirectory(candidate: string): boolean {
   }
 }
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
 const LOCAL_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".json"];
 
-function resolveLocalFile(request: string, fromFile: string): string | null {
-  const base = path.resolve(path.dirname(fromFile), request);
+function resolveFileBase(base: string): string | null {
   const candidates: string[] = [];
 
   const add = (candidate: string) => {
@@ -852,6 +855,315 @@ function resolveLocalFile(request: string, fromFile: string): string | null {
   return null;
 }
 
+function resolveLocalFile(request: string, fromFile: string): string | null {
+  return resolveFileBase(path.resolve(path.dirname(fromFile), request));
+}
+
+// ---------------------------------------------------------------------------
+// tsconfig / jsconfig `paths` and `baseUrl` resolution
+// ---------------------------------------------------------------------------
+
+interface TsconfigDocument {
+  extends: string[];
+  compilerOptions: Record<string, unknown>;
+}
+
+interface TsconfigPathRule {
+  pattern: string;
+  targets: string[];
+}
+
+interface ResolutionConfig {
+  baseUrl: string | null;
+  paths: TsconfigPathRule[];
+}
+
+interface TsconfigDocumentCacheEntry {
+  mtimeMs: number;
+  size: number;
+  document: TsconfigDocument;
+}
+
+interface TsconfigPatternMatch {
+  rule: TsconfigPathRule;
+  captured: string;
+  exact: boolean;
+  prefixLength: number;
+}
+
+const tsconfigDocumentCache = new Map<string, TsconfigDocumentCacheEntry>();
+
+function emptyResolutionConfig(): ResolutionConfig {
+  return { baseUrl: null, paths: [] };
+}
+
+/** tsconfig files allow `//` and block comments plus trailing commas. */
+function stripJsonComments(text: string): string {
+  let result = "";
+  let index = 0;
+  let inString = false;
+  while (index < text.length) {
+    const char = text[index];
+    const next = text[index + 1];
+    if (inString) {
+      result += char;
+      if (char === "\\" && next !== undefined) {
+        result += next;
+        index += 2;
+        continue;
+      }
+      if (char === '"') inString = false;
+      index += 1;
+      continue;
+    }
+    if (char === '"') {
+      inString = true;
+      result += char;
+      index += 1;
+      continue;
+    }
+    if (char === "/" && next === "/") {
+      index += 2;
+      while (index < text.length && text[index] !== "\n" && text[index] !== "\r") index += 1;
+      continue;
+    }
+    if (char === "/" && next === "*") {
+      index += 2;
+      while (index < text.length && !(text[index] === "*" && text[index + 1] === "/")) index += 1;
+      index += 2;
+      continue;
+    }
+    result += char;
+    index += 1;
+  }
+  return result;
+}
+
+function stripTrailingCommas(text: string): string {
+  let result = "";
+  let index = 0;
+  let inString = false;
+  while (index < text.length) {
+    const char = text[index];
+    if (inString) {
+      result += char;
+      if (char === "\\" && index + 1 < text.length) {
+        result += text[index + 1];
+        index += 2;
+        continue;
+      }
+      if (char === '"') inString = false;
+      index += 1;
+      continue;
+    }
+    if (char === '"') {
+      inString = true;
+      result += char;
+      index += 1;
+      continue;
+    }
+    if (char === ",") {
+      let lookahead = index + 1;
+      while (lookahead < text.length && /\s/.test(text[lookahead])) lookahead += 1;
+      if (text[lookahead] === "}" || text[lookahead] === "]") {
+        index += 1;
+        continue;
+      }
+    }
+    result += char;
+    index += 1;
+  }
+  return result;
+}
+
+function parseTsconfigJson(text: string): Record<string, unknown> | null {
+  try {
+    const cleaned = stripTrailingCommas(stripJsonComments(text.replace(/^\uFEFF/, "")));
+    const parsed: unknown = JSON.parse(cleaned);
+    return isPlainRecord(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function resolveExtendsPath(specifier: string, configDir: string): string | null {
+  if (specifier.startsWith(".") || path.isAbsolute(specifier)) {
+    const base = path.resolve(configDir, specifier);
+    for (const candidate of [base, `${base}.json`, path.join(base, "tsconfig.json")]) {
+      if (isFile(candidate)) return candidate;
+    }
+    return null;
+  }
+  const requireFromConfig = createRequireFor(path.join(configDir, "tsconfig.json"));
+  for (const request of [specifier, `${specifier}/tsconfig.json`]) {
+    try {
+      return requireFromConfig.resolve(request);
+    } catch {
+      // Try the next form.
+    }
+  }
+  return null;
+}
+
+function readTsconfigDocument(configPath: string): TsconfigDocument {
+  const stats = fs.statSync(configPath);
+  const cached = tsconfigDocumentCache.get(configPath);
+  if (cached && cached.mtimeMs === stats.mtimeMs && cached.size === stats.size) {
+    return cached.document;
+  }
+
+  const parsed = parseTsconfigJson(fs.readFileSync(configPath, "utf8"));
+  const compilerOptions =
+    parsed && isPlainRecord(parsed.compilerOptions) ? parsed.compilerOptions : {};
+  const extended: string[] = [];
+  const rawExtends = parsed ? parsed.extends : undefined;
+  if (typeof rawExtends === "string") extended.push(rawExtends);
+  else if (Array.isArray(rawExtends)) {
+    for (const entry of rawExtends) {
+      if (typeof entry === "string") extended.push(entry);
+    }
+  }
+
+  const document: TsconfigDocument = { extends: extended, compilerOptions };
+  tsconfigDocumentCache.set(configPath, { mtimeMs: stats.mtimeMs, size: stats.size, document });
+  return document;
+}
+
+function buildResolutionConfig(configPath: string, seen = new Set<string>()): ResolutionConfig {
+  const absolute = path.resolve(configPath);
+  if (seen.has(absolute)) return emptyResolutionConfig();
+  seen.add(absolute);
+  let merged = emptyResolutionConfig();
+  let document: TsconfigDocument;
+  try {
+    document = readTsconfigDocument(absolute);
+  } catch {
+    seen.delete(absolute);
+    return merged;
+  }
+
+  try {
+    for (const specifier of document.extends) {
+      const basePath = resolveExtendsPath(specifier, path.dirname(absolute));
+      if (!basePath) continue;
+      const baseConfig = buildResolutionConfig(basePath, seen);
+      merged = {
+        baseUrl: baseConfig.baseUrl ?? merged.baseUrl,
+        paths: baseConfig.paths.length > 0 ? baseConfig.paths : merged.paths,
+      };
+    }
+  } finally {
+    seen.delete(absolute);
+  }
+
+  const compilerOptions = document.compilerOptions;
+  const configDir = path.dirname(absolute);
+  let baseUrl = merged.baseUrl;
+  if (typeof compilerOptions.baseUrl === "string" && compilerOptions.baseUrl.trim() !== "") {
+    baseUrl = path.resolve(configDir, compilerOptions.baseUrl);
+  }
+
+  let paths = merged.paths;
+  const rawPaths = compilerOptions.paths;
+  if (isPlainRecord(rawPaths)) {
+    const root = baseUrl ?? configDir;
+    const rules: TsconfigPathRule[] = [];
+    for (const [pattern, value] of Object.entries(rawPaths)) {
+      if (pattern.length === 0) continue;
+      const values = Array.isArray(value) ? value : typeof value === "string" ? [value] : [];
+      const targets: string[] = [];
+      for (const item of values) {
+        if (typeof item === "string" && item.length > 0) targets.push(path.resolve(root, item));
+      }
+      if (targets.length > 0) rules.push({ pattern, targets });
+    }
+    paths = rules;
+  }
+
+  return { baseUrl, paths };
+}
+
+function findTsconfig(startDirectory: string): string | null {
+  let directory = path.resolve(startDirectory);
+  for (;;) {
+    for (const name of ["tsconfig.json", "jsconfig.json"]) {
+      const candidate = path.join(directory, name);
+      if (isFile(candidate)) return candidate;
+    }
+    const parent = path.dirname(directory);
+    if (parent === directory) return null;
+    directory = parent;
+  }
+}
+
+function matchTsconfigPattern(pattern: string, specifier: string): string | null {
+  const star = pattern.indexOf("*");
+  if (star === -1) return specifier === pattern ? "" : null;
+  const prefix = pattern.slice(0, star);
+  const suffix = pattern.slice(star + 1);
+  if (specifier.length < prefix.length + suffix.length) return null;
+  if (!specifier.startsWith(prefix) || !specifier.endsWith(suffix)) return null;
+  return specifier.slice(prefix.length, specifier.length - suffix.length);
+}
+
+function resolveTsconfigSpecifier(specifier: string, fromFile: string): string | null {
+  const configPath = findTsconfig(path.dirname(fromFile));
+  if (!configPath) return null;
+  const config = buildResolutionConfig(configPath);
+
+  if (config.paths.length > 0) {
+    const matches: TsconfigPatternMatch[] = [];
+    for (const rule of config.paths) {
+      const captured = matchTsconfigPattern(rule.pattern, specifier);
+      if (captured === null) continue;
+      const star = rule.pattern.indexOf("*");
+      matches.push({
+        rule,
+        captured,
+        exact: star === -1,
+        prefixLength: star === -1 ? rule.pattern.length : star,
+      });
+    }
+    matches.sort((a, b) => {
+      if (a.exact !== b.exact) return a.exact ? -1 : 1;
+      if (a.prefixLength !== b.prefixLength) return b.prefixLength - a.prefixLength;
+      return b.rule.pattern.length - a.rule.pattern.length;
+    });
+    for (const match of matches) {
+      for (const target of match.rule.targets) {
+        const substituted = target.includes("*") ? target.replace("*", match.captured) : target;
+        const resolved = resolveFileBase(substituted);
+        if (resolved) return resolved;
+      }
+    }
+  }
+
+  if (config.baseUrl && !specifier.startsWith("#")) {
+    const resolved = resolveFileBase(path.resolve(config.baseUrl, specifier));
+    if (resolved) return resolved;
+  }
+
+  return null;
+}
+
+function loadResolvedModule(run: Run, resolved: string): unknown {
+  const cached = run.moduleCache.get(resolved);
+  if (cached) return cached.exports;
+
+  if (resolved.endsWith(".json") || resolved.endsWith(".node")) {
+    const moduleObject: ModuleObject = {
+      id: resolved,
+      filename: resolved,
+      exports: executeLocalModule(run, resolved),
+      loaded: true,
+    };
+    run.moduleCache.set(resolved, moduleObject);
+    return moduleObject.exports;
+  }
+
+  return executeLocalModule(run, resolved);
+}
+
 function makeRequire(run: Run, fromFile: string): NodeRequire {
   const hostRequire = createRequireFor(fromFile);
 
@@ -865,6 +1177,8 @@ function makeRequire(run: Run, fromFile: string): NodeRequire {
 
     const isPathRequest = request.startsWith(".") || path.isAbsolute(request);
     if (!isPathRequest) {
+      const aliased = resolveTsconfigSpecifier(request, fromFile);
+      if (aliased) return loadResolvedModule(run, aliased);
       return hostRequire(request);
     }
 
@@ -877,27 +1191,18 @@ function makeRequire(run: Run, fromFile: string): NodeRequire {
       throw error;
     }
 
-    const cached = run.moduleCache.get(resolved);
-    if (cached) return cached.exports;
-
-    if (resolved.endsWith(".json") || resolved.endsWith(".node")) {
-      const moduleObject: ModuleObject = {
-        id: resolved,
-        filename: resolved,
-        exports: executeLocalModule(run, resolved),
-        loaded: true,
-      };
-      run.moduleCache.set(resolved, moduleObject);
-      return moduleObject.exports;
-    }
-
-    return executeLocalModule(run, resolved);
+    return loadResolvedModule(run, resolved);
   };
 
   easylogRequire.resolve = (request: unknown, options?: { paths?: string[] }) => {
-    if (typeof request === "string" && (request.startsWith(".") || path.isAbsolute(request))) {
-      const resolved = resolveLocalFile(request, fromFile);
-      if (resolved) return resolved;
+    if (typeof request === "string") {
+      if (request.startsWith(".") || path.isAbsolute(request)) {
+        const resolved = resolveLocalFile(request, fromFile);
+        if (resolved) return resolved;
+      } else {
+        const aliased = resolveTsconfigSpecifier(request, fromFile);
+        if (aliased) return aliased;
+      }
     }
     return hostRequire.resolve(String(request), options);
   };

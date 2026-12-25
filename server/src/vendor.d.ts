@@ -8,7 +8,12 @@ declare module "@babel/preset-react" {
   export = preset;
 }
 
+declare module "@babel/plugin-transform-export-namespace-from" {
+  const plugin: any;
+  export = plugin;
+}
+
 declare module "@babel/plugin-transform-modules-commonjs" {
-  const plugin: unknown;
+  const plugin: any;
   export = plugin;
 }

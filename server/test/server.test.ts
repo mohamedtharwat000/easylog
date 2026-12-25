@@ -783,6 +783,104 @@ test("resolves local TypeScript imports and suppresses module top-level logs", a
   assert.equal(requireDiagnostic(snapshot, 5).message.split("\n")[0], "distance 5 5");
 });
 
+test("resolves tsconfig path aliases without baseUrl", async (t) => {
+  const files = {
+    "tsconfig.json": [
+      "{",
+      "  // JSONC comments and trailing commas are allowed in tsconfig files.",
+      '  "compilerOptions": {',
+      '    "paths": {',
+      '      "@/*": ["./src/*"],',
+      '      "@exact": ["./src/exact.ts"],',
+      "    },",
+      "  },",
+      "}",
+    ].join("\n"),
+    "src/database/prisma.ts": [
+      'export const label = "prisma";',
+      "export default { count: 3 };",
+    ].join("\n"),
+    "src/exact.ts": 'export const exact = "exact-value";\n',
+    "src/utils/index.ts": 'export const joined = (parts: string[]) => parts.join("-");\n',
+    "src/services/user.ts": [
+      'import prisma, { label } from "@/database/prisma";',
+      'import { joined } from "@/utils";',
+      'import { exact } from "@exact";',
+      'const summary = `${label}:${prisma.count}:${joined(["a", "b"])}:${exact}`;',
+      'console.log("summary", summary);',
+    ].join("\n"),
+  };
+  const { client, project } = await withClient(t, { files, initializationOptions: { debounceMs: 30 } });
+  const file = path.join(project, "src", "services", "user.ts");
+  const uri = client.didOpen(file, fs.readFileSync(file, "utf8"));
+
+  const snapshot = await client.waitForDiagnostics(uri, (diags) =>
+    diags.some((diag) => diag.range.start.line === 4),
+  );
+  assert.equal(requireDiagnostic(snapshot, 4).severity, 4);
+  assert.equal(requireDiagnostic(snapshot, 4).message.split("\n")[0], "summary prisma:3:a-b:exact-value");
+});
+
+test("resolves baseUrl imports and extended tsconfig paths", async (t) => {
+  const files = {
+    "tsconfig.base.json": [
+      "{",
+      '  "compilerOptions": {',
+      '    "paths": {',
+      '      "@shared/*": ["./src/shared/*"]',
+      "    }",
+      "  }",
+      "}",
+    ].join("\n"),
+    "tsconfig.json": [
+      "{",
+      '  "extends": "./tsconfig.base",',
+      '  "compilerOptions": {',
+      '    "baseUrl": "./src"',
+      "  }",
+      "}",
+    ].join("\n"),
+    "src/shared/format.ts": 'export function wrap(value: string): string {\n  return `[${value}]`;\n}\n',
+    "src/lib/helper.ts": "export const twice = (value: number) => value * 2;\n",
+    "src/main.ts": [
+      'import { wrap } from "@shared/format";',
+      'import { twice } from "lib/helper";',
+      'console.log(wrap("ok"), twice(21));',
+    ].join("\n"),
+  };
+  const { client, project } = await withClient(t, { files, initializationOptions: { debounceMs: 30 } });
+  const file = path.join(project, "src", "main.ts");
+  const uri = client.didOpen(file, fs.readFileSync(file, "utf8"));
+
+  const snapshot = await client.waitForDiagnostics(uri, (diags) =>
+    diags.some((diag) => diag.range.start.line === 2),
+  );
+  assert.equal(requireDiagnostic(snapshot, 2).severity, 4);
+  assert.equal(requireDiagnostic(snapshot, 2).message.split("\n")[0], "[ok] 42");
+});
+
+test("supports export * as namespaces and import.meta in local modules", async (t) => {
+  const files = {
+    "mod.ts": "export const value = 5;\n",
+    "ns.ts": 'export * as helpers from "./mod";\n',
+    "main.ts": [
+      'import { pathToFileURL } from "node:url";',
+      'import { helpers } from "./ns";',
+      'const self = import.meta.url;',
+      'console.log("meta", helpers.value, self === pathToFileURL(__filename).href, import.meta.dirname === __dirname, import.meta.filename === __filename);',
+    ].join("\n"),
+  };
+  const { client, project } = await withClient(t, { files, initializationOptions: { debounceMs: 30 } });
+  const file = path.join(project, "main.ts");
+  const uri = client.didOpen(file, fs.readFileSync(file, "utf8"));
+
+  const snapshot = await client.waitForDiagnostics(uri, (diags) =>
+    diags.some((diag) => diag.range.start.line === 3),
+  );
+  assert.equal(requireDiagnostic(snapshot, 3).severity, 4);
+  assert.equal(requireDiagnostic(snapshot, 3).message.split("\n")[0], "meta 5 true true true");
+});
+
 test("supports incremental content changes", async (t) => {
   const { client, project } = await withClient(t, { initializationOptions: { debounceMs: 30 } });
   const file = path.join(project, "incremental.js");

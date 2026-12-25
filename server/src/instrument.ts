@@ -5,6 +5,7 @@ import type { NodePath, Visitor } from "@babel/traverse";
 import * as t from "@babel/types";
 import presetTypescript from "@babel/preset-typescript";
 import presetReact from "@babel/preset-react";
+import transformExportNamespaceFrom from "@babel/plugin-transform-export-namespace-from";
 import transformModulesCommonjs from "@babel/plugin-transform-modules-commonjs";
 
 const CONSOLE_CALL_METHODS = new Set([
@@ -165,6 +166,36 @@ function markProbe<T extends t.Node>(node: T): T {
   (node as ProbeNode).__easylogProbe = true;
   return node;
 }
+
+function importMetaUrlExpression(): t.Expression {
+  const pathToFileURL = t.memberExpression(
+    t.callExpression(t.identifier("require"), [t.stringLiteral("node:url")]),
+    t.identifier("pathToFileURL"),
+  );
+  return t.memberExpression(
+    t.callExpression(pathToFileURL, [t.identifier("__filename")]),
+    t.identifier("href"),
+  );
+}
+
+// Local modules run as CommonJS wrappers with __filename/__dirname, so replace
+// `import.meta` (often used by generated code such as Prisma clients).
+const easylogImportMetaPlugin: babel.PluginObj = {
+  name: "easylog-import-meta",
+  visitor: {
+    MetaProperty(metaPath: NodePath<t.MetaProperty>) {
+      const { node } = metaPath;
+      if (node.meta.name !== "import" || node.property.name !== "meta") return;
+      metaPath.replaceWith(
+        t.objectExpression([
+          t.objectProperty(t.identifier("url"), importMetaUrlExpression()),
+          t.objectProperty(t.identifier("dirname"), t.identifier("__dirname")),
+          t.objectProperty(t.identifier("filename"), t.identifier("__filename")),
+        ]),
+      );
+    },
+  },
+};
 
 const TIMER_CALLS = new Set([
   "setTimeout",
@@ -357,10 +388,14 @@ function finishTransform(code: string, filename: string): string {
       configFile: false,
       presets,
       plugins: [
+        easylogImportMetaPlugin,
+        transformExportNamespaceFrom,
         [
           transformModulesCommonjs,
           {
-            importInterop: "node",
+            // Use Babel/ESM interop so default imports resolve `.default` on
+            // our transformed local modules instead of expecting module.exports.
+            importInterop: "babel",
             allowTopLevelThis: true,
           },
         ],
