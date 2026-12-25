@@ -12,10 +12,17 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { fileURLToPath } = require("node:url");
 
-const { buildDiagnostics, hoverMarkdown, messageText } = require("./diagnostics");
+const { hoverMarkdown, messageText } = require("../../shared/dialog");
+const { resolveDocumentPath } = require("../../shared/document");
+const {
+  PAUSE_POLL_MS,
+  ensurePauseDir,
+  isGloballyDisabled,
+  isPaused,
+} = require("../../shared/pause");
+const { buildDiagnostics } = require("./diagnostics");
 const { formatDuration } = require("./format");
 const { debugLog, log } = require("./logging");
-const { PAUSE_POLL_MS, ensurePauseDir, isGloballyDisabled, isPaused } = require("./pause");
 const { RUNNER_PATH, RunnerClient } = require("./runner-client");
 
 const SERVER_NAME = "easylog";
@@ -153,34 +160,6 @@ function mergeConfig(current, raw) {
 // ---------------------------------------------------------------------------
 // Document text helpers and state
 // ---------------------------------------------------------------------------
-
-function languageExtension(languageId) {
-  switch (String(languageId || "").toLowerCase()) {
-    case "typescript":
-      return ".ts";
-    case "typescriptreact":
-    case "tsx":
-      return ".tsx";
-    case "javascriptreact":
-    case "jsx":
-      return ".jsx";
-    case "javascript":
-    default:
-      return ".js";
-  }
-}
-
-function resolveDocumentPath(uri, languageId, workspaceRoot) {
-  if (typeof uri === "string" && uri.startsWith("file:")) {
-    try {
-      return fileURLToPath(uri);
-    } catch (error) {
-      // Fall through to the virtual path below.
-    }
-  }
-  const safeName = `untitled-${Buffer.from(String(uri || "scratch")).toString("hex").slice(-12)}`;
-  return path.join(workspaceRoot || process.cwd(), `${safeName}${languageExtension(languageId)}`);
-}
 
 function computeLineStarts(text) {
   const starts = [0];

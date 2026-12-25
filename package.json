@@ -1,0 +1,121 @@
+{
+  "name": "easylog",
+  "displayName": "EasyLog",
+  "description": "Live JavaScript and TypeScript scratchpad: runs your file as you type and shows console output inline.",
+  "version": "0.1.0",
+  "publisher": "mohamedtharwat000",
+  "private": true,
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/mohamedtharwat000/easylog"
+  },
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Debuggers",
+    "Other"
+  ],
+  "keywords": [
+    "javascript",
+    "typescript",
+    "scratchpad",
+    "console",
+    "live"
+  ],
+  "main": "./vscode/extension.js",
+  "extensionKind": [
+    "workspace"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "EasyLog runs the open JavaScript/TypeScript file locally."
+    },
+    "virtualWorkspaces": {
+      "supported": false,
+      "description": "EasyLog needs local files to execute code and resolve imports."
+    }
+  },
+  "activationEvents": [
+    "onLanguage:javascript",
+    "onLanguage:javascriptreact",
+    "onLanguage:typescript",
+    "onLanguage:typescriptreact",
+    "onCommand:easylog.toggleCurrentFile",
+    "onCommand:easylog.toggleGlobal",
+    "onCommand:easylog.resumeAllFiles"
+  ],
+  "contributes": {
+    "configuration": {
+      "title": "EasyLog",
+      "properties": {
+        "easylog.debounceMs": {
+          "type": "number",
+          "default": 300,
+          "minimum": 0,
+          "maximum": 5000,
+          "description": "Delay after a change before re-running (milliseconds)."
+        },
+        "easylog.timeoutMs": {
+          "type": "number",
+          "default": 5000,
+          "minimum": 200,
+          "maximum": 60000,
+          "description": "How long to wait for top-level code and background async work (milliseconds)."
+        },
+        "easylog.syncTimeoutMs": {
+          "type": "number",
+          "default": 3000,
+          "minimum": 250,
+          "maximum": 60000,
+          "description": "Watchdog timeout for blocking synchronous code such as an infinite loop (milliseconds)."
+        },
+        "easylog.showValues": {
+          "type": "boolean",
+          "default": false,
+          "description": "Also show automatic value probes for declarations, destructuring, and expression statements. Off means console-only output plus errors."
+        },
+        "easylog.maxFileSizeBytes": {
+          "type": "number",
+          "default": 524288,
+          "minimum": 1024,
+          "maximum": 10485760,
+          "description": "Files larger than this are skipped."
+        },
+        "easylog.maxRunners": {
+          "type": "number",
+          "default": 2,
+          "minimum": 1,
+          "maximum": 16,
+          "description": "Maximum number of live runner processes per workspace."
+        }
+      }
+    },
+    "commands": [
+      {
+        "command": "easylog.toggleCurrentFile",
+        "title": "Toggle Current File",
+        "category": "EasyLog"
+      },
+      {
+        "command": "easylog.toggleGlobal",
+        "title": "Toggle Globally",
+        "category": "EasyLog"
+      },
+      {
+        "command": "easylog.resumeAllFiles",
+        "title": "Resume All Files",
+        "category": "EasyLog"
+      }
+    ]
+  },
+  "scripts": {
+    "build": "npm --prefix server run build",
+    "test": "npm --prefix server test",
+    "test:vscode": "npm run build && node vscode/test/runTest.js",
+    "package": "npx --yes @vscode/vsce package",
+    "vscode:prepublish": "npm run build"
+  }
+}

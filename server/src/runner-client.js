@@ -42,7 +42,10 @@ class RunnerClient {
     const cwd = this.server.runnerCwd(this.doc);
     const env = { ...process.env };
     delete env.NODE_OPTIONS;
-    delete env.ELECTRON_RUN_AS_NODE;
+    // When the server itself runs under an Electron runtime (e.g. VS Code's
+    // extension host), the forked runner needs the same Node mode flag.
+    if (process.versions.electron) env.ELECTRON_RUN_AS_NODE = "1";
+    else delete env.ELECTRON_RUN_AS_NODE;
 
     const child = fork(RUNNER_PATH, [], {
       cwd,

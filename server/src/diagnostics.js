@@ -1,5 +1,6 @@
 "use strict";
 
+const { diagnosticMessage } = require("../../shared/dialog");
 const { capText, logPrefix } = require("./format");
 
 const MAX_INLINE_ITEMS = 5;
@@ -23,33 +24,6 @@ function formatEventFull(event) {
   if (event.kind === "log") return logPrefix(event.method) + normalizeText(event.text ?? event.preview);
   if (event.kind === "info") return `[EasyLog] ${normalizeText(event.text ?? event.preview)}`;
   return normalizeText(event.text ?? event.preview);
-}
-
-function toMarkdownCodeBlock(text) {
-  const runs = String(text).match(/`+/g) || [];
-  const longest = runs.reduce((max, run) => Math.max(max, run.length), 0);
-  const fence = "`".repeat(Math.max(3, longest + 1));
-  return `${fence}text\n${text}\n${fence}`;
-}
-
-/**
- * Zed renders diagnostic messages as Markdown and shows only the first line
- * inline. The first line stays the compact preview; the fenced block below it
- * is the scrollable dialog with the full output.
- */
-function diagnosticMessage(preview, detail) {
-  if (!detail || detail === preview) return { kind: "markdown", value: preview };
-  return { kind: "markdown", value: `${preview}\n\n${toMarkdownCodeBlock(detail)}` };
-}
-
-/** Plain text of a diagnostic message (string or MarkupContent). */
-function messageText(message) {
-  if (typeof message === "string") return message;
-  return message && typeof message.value === "string" ? message.value : "";
-}
-
-function hoverMarkdown(line, detail) {
-  return `**EasyLog** · line ${line + 1}\n\n${toMarkdownCodeBlock(detail)}`;
 }
 
 function clampPosition(lines, line, character) {
@@ -158,4 +132,4 @@ function buildDiagnostics(doc, run) {
   return { diagnostics, lineDetails };
 }
 
-module.exports = { buildDiagnostics, hoverMarkdown, messageText, toMarkdownCodeBlock };
+module.exports = { buildDiagnostics };
