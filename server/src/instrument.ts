@@ -1,12 +1,11 @@
-"use strict";
-
-const path = require("node:path");
-const babel = require("@babel/core");
-const traverse = require("@babel/traverse").default;
-const t = require("@babel/types");
-const presetTypescript = require("@babel/preset-typescript");
-const presetReact = require("@babel/preset-react");
-const transformModulesCommonjs = require("@babel/plugin-transform-modules-commonjs");
+import path from "node:path";
+import * as babel from "@babel/core";
+import traverse from "@babel/traverse";
+import type { NodePath, Visitor } from "@babel/traverse";
+import * as t from "@babel/types";
+import presetTypescript from "@babel/preset-typescript";
+import presetReact from "@babel/preset-react";
+import transformModulesCommonjs from "@babel/plugin-transform-modules-commonjs";
 
 const CONSOLE_CALL_METHODS = new Set([
   "log",
@@ -19,9 +18,42 @@ const CONSOLE_CALL_METHODS = new Set([
   "trace",
 ]);
 
-class EasyLogSyntaxError extends Error {
-  constructor(error, filename) {
-    const rawMessage = error && error.message ? String(error.message) : String(error);
+export interface TransformOptions {
+  showValues?: boolean;
+}
+
+export interface TransformResult {
+  code: string;
+}
+
+interface FileKind {
+  ext: string;
+  isTs: boolean;
+  isTsx: boolean;
+  isJsx: boolean;
+  isScript: boolean;
+}
+
+type ProbeNode = t.Node & { __easylogProbe?: boolean };
+
+function errorField<T>(error: unknown, key: string): T | undefined {
+  if (!error || typeof error !== "object" || !(key in error)) return undefined;
+  return (error as Record<string, unknown>)[key] as T;
+}
+
+function rawErrorMessage(error: unknown): string {
+  const message = errorField<string>(error, "message");
+  return message !== undefined ? String(message) : String(error);
+}
+
+export class EasyLogSyntaxError extends Error {
+  line: number;
+  column: number;
+  codeFrame: string;
+  originalMessage: string;
+
+  constructor(error: unknown, filename?: string) {
+    const rawMessage = rawErrorMessage(error);
     const lines = rawMessage.split("\n");
     let firstLine = lines[0] || "Unexpected token";
     const codeFrame = lines.slice(1).join("\n").trim();
@@ -36,14 +68,15 @@ class EasyLogSyntaxError extends Error {
 
     super(firstLine);
     this.name = "SyntaxError";
-    this.line = error && error.loc ? Math.max(0, error.loc.line - 1) : 0;
-    this.column = error && error.loc ? Math.max(0, error.loc.column) : 0;
+    const loc = errorField<{ line?: number; column?: number }>(error, "loc");
+    this.line = loc ? Math.max(0, (loc.line || 1) - 1) : 0;
+    this.column = loc ? Math.max(0, loc.column || 0) : 0;
     this.codeFrame = codeFrame;
     this.originalMessage = rawMessage;
   }
 }
 
-function fileKind(filename) {
+export function fileKind(filename: string): FileKind {
   const ext = path.extname(filename).toLowerCase();
   const isTs = ext === ".ts" || ext === ".tsx" || ext === ".mts" || ext === ".cts";
   const isTsx = ext === ".tsx";
@@ -52,21 +85,21 @@ function fileKind(filename) {
   return { ext, isTs, isTsx, isJsx, isScript };
 }
 
-function mainSourceType(filename) {
+export function mainSourceType(filename: string): "script" | "module" {
   return fileKind(filename).isScript ? "script" : "module";
 }
 
-function parserPlugins(filename) {
+function parserPlugins(filename: string): any[] {
   const { isTs, isTsx } = fileKind(filename);
-  const plugins = [];
+  const plugins: any[] = [];
   if (isTs || isTsx) plugins.push(["typescript", { isTSX: isTsx }]);
   if (isTsx || !isTs) plugins.push("jsx");
   return plugins;
 }
 
-function parse(code, filename, sourceType) {
+function parse(code: string, filename: string, sourceType: "script" | "module"): babel.ParseResult {
   try {
-    return babel.parseSync(code, {
+    const ast = babel.parseSync(code, {
       filename,
       sourceType,
       babelrc: false,
@@ -79,15 +112,18 @@ function parse(code, filename, sourceType) {
         plugins: parserPlugins(filename),
       },
     });
+    if (!ast) throw new SyntaxError("Unexpected token");
+    return ast;
   } catch (error) {
-    if (error && (error.code === "BABEL_PARSE_ERROR" || error instanceof SyntaxError)) {
+    const code = errorField<string>(error, "code");
+    if (error instanceof SyntaxError || code === "BABEL_PARSE_ERROR") {
       throw new EasyLogSyntaxError(error, filename);
     }
     throw error;
   }
 }
 
-function collectBindingNames(pattern, names) {
+function collectBindingNames(pattern: t.Node | null | undefined, names: Set<string>): void {
   if (!pattern) return;
   switch (pattern.type) {
     case "Identifier":
@@ -97,7 +133,7 @@ function collectBindingNames(pattern, names) {
       for (const property of pattern.properties) {
         if (property.type === "RestElement") {
           collectBindingNames(property.argument, names);
-        } else {
+        } else if (property.type === "ObjectProperty") {
           collectBindingNames(property.value, names);
         }
       }
@@ -121,24 +157,31 @@ function collectBindingNames(pattern, names) {
   }
 }
 
-function isStatementContainer(path) {
-  return path.isProgram() || path.isBlockStatement() || path.isSwitchCase();
+function isStatementContainer(path: NodePath | null | undefined): boolean {
+  return Boolean(path && (path.isProgram() || path.isBlockStatement() || path.isSwitchCase()));
 }
 
-function markProbe(node) {
-  node.__easylogProbe = true;
+function markProbe<T extends t.Node>(node: T): T {
+  (node as ProbeNode).__easylogProbe = true;
   return node;
 }
 
-const TIMER_CALLS = new Set(["setTimeout", "setInterval", "setImmediate", "clearTimeout", "clearInterval", "clearImmediate"]);
+const TIMER_CALLS = new Set([
+  "setTimeout",
+  "setInterval",
+  "setImmediate",
+  "clearTimeout",
+  "clearInterval",
+  "clearImmediate",
+]);
 
-function isIgnoredValueExpression(expr) {
+function isIgnoredValueExpression(expr: t.Expression): boolean {
   // Calling these for their side effect returns opaque timer handles or
   // undefined; showing them inline is just noise.
   return t.isCallExpression(expr) && t.isIdentifier(expr.callee) && TIMER_CALLS.has(expr.callee.name);
 }
 
-function isConsoleCall(expr) {
+function isConsoleCall(expr: t.Expression): string | null {
   if (!t.isCallExpression(expr) || expr.optional) return null;
   const callee = expr.callee;
   if (
@@ -158,23 +201,24 @@ function isConsoleCall(expr) {
  * (still TypeScript/JSX) AST. Keeping this separate from the TypeScript/JSX/module
  * transforms makes the instrumentation predictable and preserves line numbers.
  */
-function instrumentAst(code, filename) {
+function instrumentAst(code: string, filename: string): string {
   const sourceType = mainSourceType(filename);
   const ast = parse(code, filename, sourceType);
 
-  const visitor = {
-    ExpressionStatement(path) {
+  const visitor: Visitor = {
+    ExpressionStatement(path: NodePath<t.ExpressionStatement>) {
       const statement = path.node;
       const expr = statement.expression;
-      if (!expr || expr.__easylogProbe) return;
+      if (!expr || (expr as ProbeNode).__easylogProbe) return;
 
-      const start = expr.loc && expr.loc.start ? expr.loc.start : statement.loc && statement.loc.start;
+      const start =
+        (expr.loc && expr.loc.start) || (statement.loc && statement.loc.start);
       if (!start) return;
       const line = Math.max(0, start.line - 1);
       const column = Math.max(0, start.column);
 
       const method = isConsoleCall(expr);
-      if (method) {
+      if (method && t.isCallExpression(expr)) {
         const helper = markProbe(
           t.callExpression(t.identifier("__easylog_log"), [
             t.stringLiteral(method),
@@ -190,7 +234,7 @@ function instrumentAst(code, filename) {
 
       // `super(...)` must stay a direct call in a derived constructor.
       if (t.isCallExpression(expr) && t.isSuper(expr.callee)) return;
-      if (isIgnoredValueExpression(expr)) return;
+      if (t.isCallExpression(expr) && isIgnoredValueExpression(expr)) return;
 
       const helper = markProbe(
         t.callExpression(t.identifier("__easylog_value"), [
@@ -204,15 +248,16 @@ function instrumentAst(code, filename) {
       path.skip();
     },
 
-    VariableDeclaration(path) {
+    VariableDeclaration(path: NodePath<t.VariableDeclaration>) {
       const declaration = path.node;
       if (declaration.declare) return;
 
       const parent = path.parentPath;
-      let insertAfterPath = null;
+      let insertAfterPath: NodePath | null = null;
       if (isStatementContainer(parent)) {
         insertAfterPath = path;
       } else if (
+        parent &&
         parent.isExportNamedDeclaration() &&
         isStatementContainer(parent.parentPath)
       ) {
@@ -222,7 +267,7 @@ function instrumentAst(code, filename) {
         return;
       }
 
-      const names = new Set();
+      const names = new Set<string>();
       for (const declarator of declaration.declarations) {
         collectBindingNames(declarator.id, names);
       }
@@ -233,7 +278,7 @@ function instrumentAst(code, filename) {
       const line = Math.max(0, start.line - 1);
       const column = Math.max(0, start.column);
 
-      const probes = [];
+      const probes: t.Statement[] = [];
       for (const name of names) {
         const call = markProbe(
           t.callExpression(t.identifier("__easylog_value"), [
@@ -246,7 +291,7 @@ function instrumentAst(code, filename) {
         probes.push(t.expressionStatement(call));
       }
 
-      if (probes.length > 0) {
+      if (probes.length > 0 && insertAfterPath) {
         insertAfterPath.insertAfter(probes);
       }
     },
@@ -279,9 +324,9 @@ function instrumentAst(code, filename) {
  * Second Babel pass: strip TypeScript, transform JSX and convert ES modules to
  * CommonJS so the result can run inside an async function in a Node VM.
  */
-function finishTransform(code, filename) {
+function finishTransform(code: string, filename: string): string {
   const { isTs, isTsx, isJsx } = fileKind(filename);
-  const presets = [];
+  const presets: any[] = [];
 
   if (isTs) {
     presets.push([
@@ -338,7 +383,8 @@ function finishTransform(code, filename) {
     });
     return result && result.code ? result.code : code;
   } catch (error) {
-    if (error && (error.code === "BABEL_PARSE_ERROR" || error instanceof SyntaxError)) {
+    const errorCode = errorField<string>(error, "code");
+    if (error instanceof SyntaxError || errorCode === "BABEL_PARSE_ERROR") {
       throw new EasyLogSyntaxError(error, filename);
     }
     throw error;
@@ -348,13 +394,16 @@ function finishTransform(code, filename) {
 /**
  * Transform the active document for execution in the runner.
  *
- * @param {string} code
- * @param {string} filename absolute path (or a virtual path for untitled buffers)
- * @param {{showValues?: boolean}} [options] default is console-only: value
- *   probes are added only when `showValues` is explicitly true
- * @returns {{code: string}}
+ * @param code source text
+ * @param filename absolute path (or a virtual path for untitled buffers)
+ * @param options default is console-only: value probes are added only when
+ *   `showValues` is explicitly true
  */
-function transformMain(code, filename, options = {}) {
+export function transformMain(
+  code: string,
+  filename: string,
+  options: TransformOptions = {},
+): TransformResult {
   const showValues = options.showValues === true;
 
   let working = code;
@@ -373,18 +422,10 @@ function transformMain(code, filename, options = {}) {
  * Transform a local module imported from the active document. Values are not
  * probed in dependencies, but TypeScript/JSX/ESM are still supported.
  */
-function transformModule(code, filename) {
+export function transformModule(code: string, filename: string): TransformResult {
   let working = code;
   if (working.startsWith("#!")) {
     working = working.replace(/^#![^\n]*/, "");
   }
   return { code: finishTransform(working, filename) };
 }
-
-module.exports = {
-  EasyLogSyntaxError,
-  fileKind,
-  mainSourceType,
-  transformMain,
-  transformModule,
-};

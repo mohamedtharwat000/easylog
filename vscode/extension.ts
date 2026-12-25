@@ -1,14 +1,13 @@
-"use strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import * as vscode from "vscode";
 
-const fs = require("node:fs");
-const os = require("node:os");
-const path = require("node:path");
-const vscode = require("vscode");
-
-const { resolveDocumentPath } = require("../shared/document");
-const { createPauseStore } = require("../shared/pause");
-const { LspClient } = require("./lsp-client");
-const { COPY_COMMAND, EasyLogView } = require("./view");
+import { resolveDocumentPath } from "../shared/document";
+import { createPauseStore } from "../shared/pause";
+import { LspClient } from "./lsp-client";
+import type { LspExitInfo } from "./lsp-client";
+import { COPY_COMMAND, EasyLogView } from "./view";
 
 const SERVER_PATH = path.join(__dirname, "..", "server", "dist", "easylog-server.cjs");
 const RESTART_DELAY_MS = 1000;
@@ -23,62 +22,66 @@ const SETTING_KEYS = [
   "showValues",
   "maxFileSizeBytes",
   "maxRunners",
-];
+] as const;
 
-function isSupportedDocument(document) {
+function isSupportedDocument(document: vscode.TextDocument | undefined): document is vscode.TextDocument {
   return Boolean(document && LANGUAGE_IDS.has(document.languageId));
 }
 
-function workspaceFolders() {
+function workspaceFolders(): readonly vscode.WorkspaceFolder[] {
   return vscode.workspace.workspaceFolders || [];
 }
 
 /** Root used exactly like the server: first existing folder, else home. */
-function workspaceRoot() {
+function workspaceRoot(): string {
   for (const folder of workspaceFolders()) {
     if (folder.uri.scheme === "file" && fs.existsSync(folder.uri.fsPath)) return folder.uri.fsPath;
   }
   return os.homedir();
 }
 
-function readSettings() {
+function readSettings(): Record<string, unknown> {
   const config = vscode.workspace.getConfiguration("easylog");
-  const settings = {};
+  const settings: Record<string, unknown> = {};
   for (const key of SETTING_KEYS) {
-    const value = config.get(key);
+    const value = config.get<unknown>(key);
     if (value !== undefined) settings[key] = value;
   }
   return settings;
 }
 
-function activate(context) {
+let sessionDispose: (() => Promise<void>) | null = null;
+
+export function activate(context: vscode.ExtensionContext): void {
   const output = vscode.window.createOutputChannel("EasyLog");
   const view = new EasyLogView();
   const pauseStore = createPauseStore();
   const rootDir = workspaceRoot();
 
-  let client = null;
-  let starting = null;
-  let restartTimer = null;
+  let client: LspClient | null = null;
+  let starting: Promise<LspClient | null> | null = null;
+  let restartTimer: NodeJS.Timeout | null = null;
   let disposed = false;
-  let disposePromise = null;
+  let disposePromise: Promise<void> | null = null;
   let errorShown = false;
-  const openedUris = new Set();
+  const openedUris = new Set<string>();
 
   // -- Server lifecycle -----------------------------------------------------
 
-  async function startClient() {
+  async function startClient(): Promise<LspClient | null> {
     if (!fs.existsSync(SERVER_PATH)) {
       throw new Error(`EasyLog server bundle not found at ${SERVER_PATH}. Run "npm run build" first.`);
     }
 
-    let candidate;
+    let candidate: LspClient | null = null;
     candidate = new LspClient({
       serverPath: SERVER_PATH,
       cwd: rootDir,
       onDiagnostics: (uri, diagnostics) => view.update(uri, diagnostics),
       onLog: (text) => output.append(text),
-      onExit: (info) => handleServerExit(candidate, info),
+      onExit: (info) => {
+        if (candidate) handleServerExit(candidate, info);
+      },
     });
 
     const folders = workspaceFolders();
@@ -111,14 +114,14 @@ function activate(context) {
     return candidate;
   }
 
-  function ensureClient() {
+  function ensureClient(): Promise<LspClient | null> {
     if (disposed) return Promise.resolve(null);
     if (client) return Promise.resolve(client);
     if (starting) return starting;
 
     starting = startClient()
-      .catch((error) => {
-        const message = error && error.message ? error.message : String(error);
+      .catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error);
         output.appendLine(`EasyLog server failed to start: ${message}`);
         if (!errorShown) {
           errorShown = true;
@@ -132,7 +135,7 @@ function activate(context) {
     return starting;
   }
 
-  function withClient(action) {
+  function withClient(action: (active: LspClient) => void): void {
     ensureClient()
       .then((active) => {
         if (active) action(active);
@@ -142,7 +145,7 @@ function activate(context) {
       });
   }
 
-  function handleServerExit(dead, info) {
+  function handleServerExit(dead: LspClient, info: LspExitInfo): void {
     if (dead !== client) return;
     client = null;
     openedUris.clear();
@@ -154,7 +157,7 @@ function activate(context) {
     scheduleRestart();
   }
 
-  function scheduleRestart() {
+  function scheduleRestart(): void {
     if (disposed || restartTimer) return;
     restartTimer = setTimeout(() => {
       restartTimer = null;
@@ -164,7 +167,7 @@ function activate(context) {
 
   // -- Document synchronization --------------------------------------------
 
-  function sendOpen(active, document) {
+  function sendOpen(active: LspClient, document: vscode.TextDocument): void {
     const uri = document.uri.toString();
     if (openedUris.has(uri)) return;
     openedUris.add(uri);
@@ -178,7 +181,7 @@ function activate(context) {
     });
   }
 
-  function sendChange(active, document) {
+  function sendChange(active: LspClient, document: vscode.TextDocument): void {
     const uri = document.uri.toString();
     if (!openedUris.has(uri)) {
       sendOpen(active, document);
@@ -190,18 +193,18 @@ function activate(context) {
     });
   }
 
-  function sendClose(active, uri) {
+  function sendClose(active: LspClient, uri: string): void {
     if (!openedUris.delete(uri)) return;
     active.notify("textDocument/didClose", { textDocument: { uri } });
   }
 
-  function sendSave(active, uri) {
+  function sendSave(active: LspClient, uri: string): void {
     if (openedUris.has(uri)) active.notify("textDocument/didSave", { textDocument: { uri } });
   }
 
   // -- Commands -------------------------------------------------------------
 
-  function currentFilename() {
+  function currentFilename(): string | null {
     const editor = vscode.window.activeTextEditor;
     if (!editor || !isSupportedDocument(editor.document)) {
       vscode.window.showWarningMessage("Open a JavaScript or TypeScript file first.");
@@ -210,31 +213,31 @@ function activate(context) {
     return resolveDocumentPath(editor.document.uri.toString(), editor.document.languageId, rootDir);
   }
 
-  function startCurrentFile() {
+  function startCurrentFile(): void {
     const filename = currentFilename();
     if (!filename) return;
     pauseStore.startFile(filename);
     vscode.window.setStatusBarMessage(`EasyLog started for ${path.basename(filename)}`, 3000);
   }
 
-  function stopCurrentFile() {
+  function stopCurrentFile(): void {
     const filename = currentFilename();
     if (!filename) return;
     pauseStore.stopFile(filename);
     vscode.window.setStatusBarMessage(`EasyLog stopped for ${path.basename(filename)}`, 3000);
   }
 
-  function startGlobal() {
+  function startGlobal(): void {
     pauseStore.startGlobal();
     vscode.window.setStatusBarMessage("EasyLog started globally", 3000);
   }
 
-  function stopGlobal() {
+  function stopGlobal(): void {
     pauseStore.stopGlobal();
     vscode.window.setStatusBarMessage("EasyLog stopped globally", 3000);
   }
 
-  async function copyOutput(uriString, line) {
+  async function copyOutput(uriString: string, line: number): Promise<void> {
     const detail = view.detail(uriString, line);
     if (detail === undefined) return;
     await vscode.env.clipboard.writeText(detail);
@@ -243,7 +246,7 @@ function activate(context) {
 
   // -- Wiring ---------------------------------------------------------------
 
-  const disposables = [
+  const disposables: vscode.Disposable[] = [
     output,
     view,
     vscode.commands.registerCommand("easylog.startCurrentFile", startCurrentFile),
@@ -280,7 +283,7 @@ function activate(context) {
   ];
   context.subscriptions.push(...disposables);
 
-  async function disposeSession() {
+  async function disposeSession(): Promise<void> {
     if (disposePromise) return disposePromise;
     disposed = true;
     if (restartTimer) {
@@ -291,7 +294,7 @@ function activate(context) {
       if (starting) {
         try {
           await starting;
-        } catch (error) {
+        } catch {
           // Startup failure was already reported.
         }
       }
@@ -307,12 +310,8 @@ function activate(context) {
   withClient(() => {});
 }
 
-let sessionDispose = null;
-
-async function deactivate() {
+export async function deactivate(): Promise<void> {
   const dispose = sessionDispose;
   sessionDispose = null;
   if (dispose) await dispose();
 }
-
-module.exports = { activate, deactivate };

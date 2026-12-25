@@ -69,7 +69,7 @@ npm run package
 code --install-extension easylog-0.1.0.vsix
 ```
 
-The VSIX includes the VS Code adapter, the shared modules, and `server/dist/easylog-server.cjs` + `easylog-runner.cjs`. Reload VS Code after installing.
+The VSIX bundles the VS Code adapter and shared modules into `dist/extension.js` and includes `server/dist/easylog-server.cjs` + `easylog-runner.cjs`. Reload VS Code after installing.
 
 To run from source without packaging, open this repository in VS Code and start an Extension Development Host (`F5`), or launch one from a terminal:
 
@@ -345,10 +345,10 @@ The server starts automatically for JavaScript, TypeScript, and TSX. To keep it 
 Zed ──LSP──▶ Rust WASM extension (src/lib.rs)
                   │ spawns Node with embedded server bundle
                   ▼
-VS Code ──LSP──▶ VS Code adapter (vscode/) ──▶ LSP server (server/src/server.js)
+VS Code ──LSP──▶ VS Code adapter (vscode/) ──▶ LSP server (server/src/server.ts)
                                                    │ fork
                                                    ▼
-                                         runner process (server/src/runner.js)
+                                         runner process (server/src/runner.ts)
 ```
 
 Both adapters speak the same LSP protocol to the same server. For every source line the server builds a compact preview and a fenced code block with the full, pretty-printed output. Error lines are always published as error diagnostics so they keep a red range and copy action; value-only lines are published according to the client:
@@ -358,12 +358,12 @@ Both adapters speak the same LSP protocol to the same server. For every source l
 
 Shared modules:
 
-- **Instrumentation** (`server/src/instrument.js`): the file is parsed with Babel (TypeScript + React presets, CommonJS module transform). In the default console-only mode, `console.*` calls are left in place and recorded by the runner's sandbox `console` with their call-site line. With `showValues: true`, an extra pass inserts value probes after variable declarations and expression statements and wraps `console.*` calls. Generated code keeps one line per source line where possible so errors and logs map back to the right row.
-- **Runner** (`server/src/runner.js`): a persistent child process per document executes the transformed code inside a fresh `vm` context. It provides a custom `require` for relative TS/JS/JSON modules and packages, wraps timers and `fetch` so pending async work can be tracked, enforces the async window, and is killed/restarted after blocking synchronous code hits the watchdog.
-- **Server** (`server/src/server.js`): debounces edits, keeps one runner per open document, turns events into hint diagnostics (one per line, zero-width at end of line), uses error diagnostics for runtime/syntax errors, and polls the pause/disable markers.
-- **Shared helpers** (`shared/`): pause markers (`pause.js`), document paths (`document.js`), and dialog Markdown formatting (`dialog.js`) used by both the server and the VS Code adapter.
+- **Instrumentation** (`server/src/instrument.ts`): the file is parsed with Babel (TypeScript + React presets, CommonJS module transform). In the default console-only mode, `console.*` calls are left in place and recorded by the runner's sandbox `console` with their call-site line. With `showValues: true`, an extra pass inserts value probes after variable declarations and expression statements and wraps `console.*` calls. Generated code keeps one line per source line where possible so errors and logs map back to the right row.
+- **Runner** (`server/src/runner.ts`): a persistent child process per document executes the transformed code inside a fresh `vm` context. It provides a custom `require` for relative TS/JS/JSON modules and packages, wraps timers and `fetch` so pending async work can be tracked, enforces the async window, and is killed/restarted after blocking synchronous code hits the watchdog.
+- **Server** (`server/src/server.ts`): debounces edits, keeps one runner per open document, turns events into hint diagnostics (one per line, zero-width at end of line), uses error diagnostics for runtime/syntax errors, and polls the pause/disable markers.
+- **Shared helpers** (`shared/`): pause markers (`pause.ts`), document paths (`document.ts`), and dialog Markdown formatting (`dialog.ts`) used by both the server and the VS Code adapter.
 - **Zed extension** (`src/lib.rs`): registers the `easylog` language server for `JavaScript`, `TypeScript`, and `TSX`, resolves Node via `zed::node_binary_path()` with a fallback to `node` in the worktree shell, and writes the embedded server bundles into Zed's extension work directory.
-- **VS Code extension** (`vscode/`): manifest in `package.json`; adapter in `extension.js`, LSP transport in `lsp-client.js`, and editor presentation in `view.js`.
+- **VS Code extension** (`vscode/`): manifest in `package.json`; adapter in `extension.ts`, LSP transport in `lsp-client.ts`, and editor presentation in `view.ts`, bundled to `dist/extension.js`.
 
 Output from module top-level evaluation is suppressed so importing a module does not spam values; logs from functions defined in imported modules are attributed to the calling line in the main file.
 
@@ -393,14 +393,16 @@ Output from module top-level evaluation is suppressed so importing a module does
 ```sh
 cd server
 npm ci
-npm test          # builds bundles and runs 55 unit + LSP integration tests
-npm run build     # bundles easylog-server.cjs and easylog-runner.cjs into server/dist
+npm test          # builds bundles and runs 55 TypeScript unit + LSP integration tests
+npm run build     # bundles server, runner, VS Code extension, and VS Code tests
+npm run typecheck # type-checks shared, server, and VS Code TypeScript sources
 ```
 
 From the repository root:
 
 ```sh
-npm run build        # same server bundle build
+npm run build        # same bundle build
+npm run typecheck    # type-check the whole repository
 npm test             # server test suite (55 tests)
 npm run test:vscode  # builds, then runs VS Code integration tests in an isolated profile
 npm run package      # builds and packages easylog-0.1.0.vsix (uses npx @vscode/vsce)
@@ -421,27 +423,30 @@ Project layout:
 
 ```
 package.json                 VS Code manifest, settings, commands, and packaging scripts
+tsconfig.json                TypeScript config (@types from server/node_modules)
 .vscodeignore                Files excluded from the VSIX
 extension.toml               Zed extension manifest ([lib] + language server registration)
 Cargo.toml / src/lib.rs      Rust WASM extension (embeds server bundles, launches Node)
 extension.wasm               Built Zed extension
-shared/dialog.js             Shared hover/diagnostic Markdown formatting
-shared/document.js           Shared document path resolution
-shared/pause.js              Shared per-file start/stop overrides and global stop switch
+shared/dialog.ts             Shared hover/diagnostic Markdown formatting
+shared/document.ts           Shared document path resolution
+shared/pause.ts              Shared per-file start/stop overrides and global stop switch
 bin/easylog-toggle           Shell CLI for the four start/stop tasks
 examples/                    Small demo files (JS, TS, imports)
-vscode/extension.js          VS Code adapter: server lifecycle, document sync, commands
-vscode/view.js               VS Code diagnostics, inline previews, hover, copy support
-vscode/lsp-client.js         Minimal LSP stdio client (no runtime dependencies)
+vscode/extension.ts          VS Code adapter: server lifecycle, document sync, commands
+vscode/view.ts               VS Code diagnostics, inline previews, hover, copy support
+vscode/lsp-client.ts         Minimal LSP stdio client (no runtime dependencies)
 vscode/test/                 VS Code integration tests and isolated-profile runner
-server/src/instrument.js     Babel instrumentation (console wrapping, value probes)
-server/src/runner.js         VM runner: timers/fetch tracking, module loading
-server/src/runner-client.js  Runner process management, watchdog, idle exit
-server/src/server.js         LSP server: document lifecycle, runs, pause/reload
-server/src/diagnostics.js    Inline previews, inlay hints, full Markdown dialog rendering
-server/src/format.js         Value/console formatting helpers
-server/src/logging.js        stderr + optional EASYLOG_DEBUG_LOG logging
+server/scripts/build.ts      esbuild bundling for server, runner, extension, and tests
+server/src/instrument.ts     Babel instrumentation (console wrapping, value probes)
+server/src/runner.ts         VM runner: timers/fetch tracking, module loading
+server/src/runner-client.ts  Runner process management, watchdog, idle exit
+server/src/server.ts         LSP server: document lifecycle, runs, pause/reload
+server/src/diagnostics.ts    Inline previews, inlay hints, full Markdown dialog rendering
+server/src/format.ts         Value/console formatting helpers
+server/src/logging.ts        stderr + optional EASYLOG_DEBUG_LOG logging
 server/test/                 Node test suite (instrumentation + end-to-end LSP over stdio)
+dist/                        Built VS Code extension (dist/extension.js) and test bundles
 ```
 
 ## License

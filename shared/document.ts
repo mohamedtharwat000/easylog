@@ -1,9 +1,7 @@
-"use strict";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
-const path = require("node:path");
-const { fileURLToPath } = require("node:url");
-
-function languageExtension(languageId) {
+export function languageExtension(languageId: unknown): string {
   switch (String(languageId || "").toLowerCase()) {
     case "typescript":
       return ".ts";
@@ -20,7 +18,11 @@ function languageExtension(languageId) {
 }
 
 /** Filesystem path used for real files and a stable virtual path otherwise. */
-function resolveDocumentPath(uri, languageId, workspaceRoot) {
+export function resolveDocumentPath(
+  uri: unknown,
+  languageId: unknown,
+  workspaceRoot?: string,
+): string {
   if (typeof uri === "string" && uri.startsWith("file:")) {
     try {
       return fileURLToPath(uri);
@@ -31,5 +33,3 @@ function resolveDocumentPath(uri, languageId, workspaceRoot) {
   const safeName = `untitled-${Buffer.from(String(uri || "scratch")).toString("hex").slice(-12)}`;
   return path.join(workspaceRoot || process.cwd(), `${safeName}${languageExtension(languageId)}`);
 }
-
-module.exports = { languageExtension, resolveDocumentPath };

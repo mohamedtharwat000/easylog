@@ -1,13 +1,12 @@
-"use strict";
+import fs from "node:fs";
+import path from "node:path";
+import vm from "node:vm";
+import util from "node:util";
+import Module from "node:module";
 
-const fs = require("node:fs");
-const path = require("node:path");
-const vm = require("node:vm");
-const util = require("node:util");
-const Module = require("node:module");
-
-const { EasyLogSyntaxError, transformMain, transformModule } = require("./instrument");
-const {
+import type { DialogLanguage } from "../../shared/dialog";
+import { EasyLogSyntaxError, transformMain, transformModule } from "./instrument";
+import {
   capText,
   formatConsoleArgs,
   formatConsoleArgsExpanded,
@@ -16,7 +15,8 @@ const {
   formatValueExpanded,
   logPrefix,
   singleLine,
-} = require("./format");
+} from "./format";
+import type { FormattedValue } from "./format";
 
 const nativeSetTimeout = globalThis.setTimeout;
 const nativeClearTimeout = globalThis.clearTimeout;
@@ -25,7 +25,8 @@ const nativeClearInterval = globalThis.clearInterval;
 const nativeSetImmediate = globalThis.setImmediate;
 const nativeClearImmediate = globalThis.clearImmediate;
 const nativeQueueMicrotask = globalThis.queueMicrotask;
-const nativeFetch = typeof globalThis.fetch === "function" ? globalThis.fetch.bind(globalThis) : null;
+const nativeFetch: typeof fetch | null =
+  typeof globalThis.fetch === "function" ? globalThis.fetch.bind(globalThis) : null;
 
 const DEFAULT_ASYNC_TIMEOUT_MS = 5000;
 const SETTLE_QUIET_MS = 40;
@@ -36,34 +37,122 @@ const MAX_PREVIEW_LENGTH = 240;
 const MAX_EVENT_TEXT_LENGTH = 50000;
 const TRUNCATED_TEXT_SUFFIX = "\n… output truncated";
 
-let activeRun = null;
-const moduleTransformCache = new Map();
+type TimerKind = "timeout" | "interval" | "immediate";
 
-function send(message) {
+interface TimerEntry {
+  kind: TimerKind;
+  interval: number | undefined;
+}
+
+interface FetchEntry {
+  controller: AbortController;
+  cleanup: (() => void) | null;
+}
+
+interface ModuleObject {
+  id: string;
+  filename: string;
+  exports: any;
+  loaded: boolean;
+  paths?: string[];
+}
+
+interface RunEvent {
+  kind: string;
+  line: number;
+  column: number;
+  endLine?: number;
+  endColumn?: number;
+  preview: string;
+  text: string;
+  method?: string;
+  name?: string;
+  textLanguage?: DialogLanguage;
+}
+
+interface QueueEventInput {
+  kind: string;
+  line?: number;
+  column?: number;
+  endLine?: number;
+  endColumn?: number;
+  preview?: string;
+  text?: string;
+  method?: string;
+  name?: string;
+  textLanguage?: DialogLanguage;
+}
+
+interface Run {
+  id: number;
+  filename: string;
+  showValues: boolean;
+  asyncTimeoutMs: number;
+  cancelled: boolean;
+  finished: boolean;
+  topLevelDone: boolean;
+  pendingEvents: RunEvent[];
+  timers: Map<unknown, TimerEntry>;
+  fetches: Set<FetchEntry>;
+  pending: number;
+  lineCounts: Map<number, number>;
+  lineOverflow: Set<number>;
+  totalEvents: number;
+  totalOverflowNotice: boolean;
+  moduleCache: Map<string, ModuleObject>;
+  localFiles: Set<string>;
+  moduleDepth: number;
+  settleTimer: NodeJS.Timeout | null;
+  asyncDeadline: NodeJS.Timeout | null;
+  topLevelDeadline: NodeJS.Timeout | null;
+  flushTimer: NodeJS.Timeout | null;
+  context: vm.Context | null;
+  mainModule: ModuleObject | null;
+}
+
+interface RunMessage {
+  type?: string;
+  id?: number;
+  filename?: unknown;
+  code?: unknown;
+  showValues?: unknown;
+  asyncTimeoutMs?: unknown;
+}
+
+interface TransformCacheEntry {
+  mtimeMs: number;
+  size: number;
+  code: string;
+}
+
+let activeRun: Run | null = null;
+const moduleTransformCache = new Map<string, TransformCacheEntry>();
+
+function send(message: Record<string, unknown>): void {
   if (typeof process.send !== "function" || !process.connected) return;
   try {
-    process.send(message);
-  } catch (error) {
+    (process.send as (message: unknown) => boolean)(message);
+  } catch {
     // The parent may have gone away while this process was finishing a run.
   }
 }
 
-function isSamePath(a, b) {
+function isSamePath(a: unknown, b: unknown): boolean {
   if (typeof a !== "string" || typeof b !== "string") return false;
   if (a === b) return true;
   try {
     return path.resolve(a) === path.resolve(b);
-  } catch (error) {
+  } catch {
     return false;
   }
 }
 
-function parseStackLocation(line) {
+function parseStackLocation(line: unknown): { file: string; line: number; column: number } | null {
   if (typeof line !== "string") return null;
   const match = /:(\d+):(\d+)\)?\s*$/.exec(line);
   if (!match) return null;
   const prefix = line.slice(0, match.index);
-  let file;
+  let file: string;
   const openParen = prefix.lastIndexOf("(");
   if (openParen !== -1) {
     file = prefix.slice(openParen + 1);
@@ -75,7 +164,7 @@ function parseStackLocation(line) {
   return { file, line: Number(match[1]), column: Number(match[2]) };
 }
 
-function callsiteLocation(run) {
+function callsiteLocation(run: Run): { line: number; column: number } {
   const stack = new Error().stack;
   if (!stack) return { line: 0, column: 0 };
   for (const line of stack.split("\n").slice(1)) {
@@ -90,7 +179,7 @@ function callsiteLocation(run) {
   return { line: 0, column: 0 };
 }
 
-function locateError(run, stack) {
+function locateError(run: Run, stack: string | null | undefined): { line: number; column: number } | null {
   if (!stack) return null;
   const lines = String(stack).split("\n");
   for (let index = 1; index < lines.length; index += 1) {
@@ -110,10 +199,10 @@ function locateError(run, stack) {
   return null;
 }
 
-function cleanStack(run, stack) {
+function cleanStack(run: Run, stack: unknown): string {
   const lines = String(stack || "").split("\n");
   const header = lines[0] || "Error";
-  const frames = [];
+  const frames: string[] = [];
   for (let index = 1; index < lines.length; index += 1) {
     const raw = lines[index];
     const location = parseStackLocation(raw);
@@ -125,40 +214,43 @@ function cleanStack(run, stack) {
   return frames.length > 0 ? [header, ...frames].join("\n") : header;
 }
 
-function normalizeError(error) {
+function normalizeError(error: unknown): { title: string; stack: string } {
   // Errors thrown inside the VM come from another realm, so `instanceof Error`
   // is not reliable here. Duck-type instead.
   const isErrorLike =
     error !== null &&
     typeof error === "object" &&
-    typeof error.message === "string" &&
-    typeof error.name === "string";
+    typeof (error as { message?: unknown }).message === "string" &&
+    typeof (error as { name?: unknown }).name === "string";
   if (isErrorLike) {
-    const name = error.name || "Error";
-    const message = error.message || "";
+    const errorObject = error as { name: string; message: string; stack?: unknown };
+    const name = errorObject.name || "Error";
+    const message = errorObject.message || "";
     const title = message ? `${name}: ${message}` : name;
-    const stack = typeof error.stack === "string" && error.stack ? error.stack : title;
+    const stack = typeof errorObject.stack === "string" && errorObject.stack ? errorObject.stack : title;
     return { title, stack };
   }
-  let inspected;
+  let inspected: string;
   try {
     inspected = typeof error === "string" ? JSON.stringify(error) : util.inspect(error, { depth: 3 });
-  } catch (inspectedError) {
+  } catch {
     inspected = String(error);
   }
   return { title: `Uncaught ${inspected}`, stack: `Uncaught ${inspected}` };
 }
 
-function capPreview(text) {
+function capPreview(text: unknown): string {
   const oneLine = singleLine(text, MAX_PREVIEW_LENGTH);
   return oneLine.length > 0 ? oneLine : "(empty)";
 }
 
-function queueEvent(run, event) {
+function queueEvent(run: Run | null | undefined, event: QueueEventInput): void {
   if (!run || run.cancelled || run.finished) return;
 
-  const line = Number.isFinite(event.line) ? Math.max(0, Math.trunc(event.line)) : 0;
-  const column = Number.isFinite(event.column) ? Math.max(0, Math.trunc(event.column)) : 0;
+  const rawLine = Number(event.line);
+  const rawColumn = Number(event.column);
+  const line = Number.isFinite(rawLine) ? Math.max(0, Math.trunc(rawLine)) : 0;
+  const column = Number.isFinite(rawColumn) ? Math.max(0, Math.trunc(rawColumn)) : 0;
 
   if (event.kind !== "info") {
     if (run.totalEvents >= MAX_EVENTS_PER_RUN) {
@@ -195,8 +287,9 @@ function queueEvent(run, event) {
     run.totalEvents += 1;
   }
 
-  const normalized = {
+  const normalized: RunEvent = {
     ...event,
+    kind: event.kind,
     line,
     column,
     preview: capPreview(event.preview || ""),
@@ -206,7 +299,7 @@ function queueEvent(run, event) {
   scheduleFlush(run);
 }
 
-function scheduleFlush(run) {
+function scheduleFlush(run: Run): void {
   if (run.flushTimer || run.cancelled || run.finished) return;
   run.flushTimer = nativeSetTimeout(() => {
     run.flushTimer = null;
@@ -214,7 +307,7 @@ function scheduleFlush(run) {
   }, FLUSH_INTERVAL_MS);
 }
 
-function flushEvents(run) {
+function flushEvents(run: Run): void {
   if (run.flushTimer) {
     nativeClearTimeout(run.flushTimer);
     run.flushTimer = null;
@@ -225,7 +318,7 @@ function flushEvents(run) {
   send({ type: "events", id: run.id, events });
 }
 
-function reportSyntaxError(run, error) {
+function reportSyntaxError(run: Run, error: EasyLogSyntaxError): void {
   const title = `SyntaxError: ${error.message}`;
   const text = error.codeFrame ? `${title}\n\n${error.codeFrame}` : title;
   queueEvent(run, {
@@ -239,7 +332,7 @@ function reportSyntaxError(run, error) {
   });
 }
 
-function reportError(run, error) {
+function reportError(run: Run, error: unknown): void {
   if (!run || run.cancelled || run.finished) return;
   const normalized = normalizeError(error);
   const location = locateError(run, normalized.stack);
@@ -256,14 +349,21 @@ function reportError(run, error) {
   });
 }
 
-function emitLog(run, method, line, column, args, options = {}) {
+function emitLog(
+  run: Run,
+  method: string,
+  line: number,
+  column: number,
+  args: unknown[],
+  options: { formattedText?: string } = {},
+): void {
   if (!run || run.cancelled || run.finished) return;
   // Output emitted while evaluating an imported module (e.g. its top-level
   // console.log calls) is not attributed to lines in the active document.
   if (run.moduleDepth > 0) return;
 
-  let raw;
-  let expanded;
+  let raw: string;
+  let expanded: FormattedValue;
   try {
     if (options.formattedText !== undefined) {
       raw = options.formattedText;
@@ -276,13 +376,17 @@ function emitLog(run, method, line, column, args, options = {}) {
       expanded = formatConsoleArgsExpanded(args);
     }
   } catch (error) {
-    raw = `[Could not format output: ${error && error.message ? error.message : String(error)}]`;
+    const message =
+      error && typeof error === "object" && "message" in error
+        ? String((error as { message?: unknown }).message)
+        : String(error);
+    raw = `[Could not format output: ${message}]`;
     expanded = { text: raw, language: "text" };
   }
 
   let display = raw === "" ? "(empty log)" : raw;
   let detail = expanded.text === "" ? display : expanded.text;
-  let detailLanguage = expanded.language;
+  let detailLanguage: DialogLanguage = expanded.language;
   if (method === "trace") {
     const stack = cleanStack(run, new Error().stack || `Trace: ${display}`);
     const header = stack.split("\n")[0];
@@ -303,7 +407,7 @@ function emitLog(run, method, line, column, args, options = {}) {
   });
 }
 
-function emitValue(run, line, column, name, value) {
+function emitValue(run: Run, line: number, column: number, name: string, value: unknown): void {
   if (!run || run.cancelled || run.finished) return;
   if (run.moduleDepth > 0) return;
   if (!name && value === undefined) return;
@@ -322,19 +426,19 @@ function emitValue(run, line, column, name, value) {
   });
 }
 
-function createConsole(run) {
-  const consoleObject = {};
-  const timeLabels = new Map();
-  const counts = new Map();
+function createConsole(run: Run): Record<string, any> {
+  const consoleObject: Record<string, any> = {};
+  const timeLabels = new Map<string, bigint>();
+  const counts = new Map<string, number>();
 
   for (const method of ["log", "info", "warn", "error", "debug", "dir", "table", "trace"]) {
-    consoleObject[method] = (...args) => {
+    consoleObject[method] = (...args: unknown[]) => {
       const location = callsiteLocation(run);
       emitLog(run, method, location.line, location.column, args);
     };
   }
 
-  consoleObject.assert = (condition, ...args) => {
+  consoleObject.assert = (condition: unknown, ...args: unknown[]) => {
     if (condition) return;
     const location = callsiteLocation(run);
     const message = args.length > 0 ? formatConsoleArgs(args) : "Assertion failed";
@@ -343,11 +447,11 @@ function createConsole(run) {
     });
   };
 
-  consoleObject.time = (label = "default") => {
+  consoleObject.time = (label: unknown = "default") => {
     timeLabels.set(String(label), process.hrtime.bigint());
   };
 
-  consoleObject.timeLog = (label = "default", ...args) => {
+  consoleObject.timeLog = (label: unknown = "default", ...args: unknown[]) => {
     const key = String(label);
     const start = timeLabels.get(key);
     const location = callsiteLocation(run);
@@ -364,7 +468,7 @@ function createConsole(run) {
     });
   };
 
-  consoleObject.timeEnd = (label = "default") => {
+  consoleObject.timeEnd = (label: unknown = "default") => {
     const key = String(label);
     const start = timeLabels.get(key);
     const location = callsiteLocation(run);
@@ -381,7 +485,7 @@ function createConsole(run) {
     });
   };
 
-  consoleObject.count = (label = "default") => {
+  consoleObject.count = (label: unknown = "default") => {
     const key = String(label);
     const next = (counts.get(key) || 0) + 1;
     counts.set(key, next);
@@ -391,40 +495,50 @@ function createConsole(run) {
     });
   };
 
-  consoleObject.countReset = (label = "default") => {
+  consoleObject.countReset = (label: unknown = "default") => {
     counts.delete(String(label));
   };
 
   // Less common console methods are no-ops so scratchpads that reference
   // them do not crash.
-  for (const method of ["group", "groupCollapsed", "groupEnd", "clear", "profile", "profileEnd", "timeStamp"]) {
+  for (const method of [
+    "group",
+    "groupCollapsed",
+    "groupEnd",
+    "clear",
+    "profile",
+    "profileEnd",
+    "timeStamp",
+  ]) {
     consoleObject[method] = () => {};
   }
 
   return consoleObject;
 }
 
-function createProcessProxy(run) {
-  const makeStream = (streamName) =>
+function createProcessProxy(run: Run): typeof process {
+  const makeStream = (streamName: "stdout" | "stderr"): NodeJS.WriteStream =>
     new Proxy(process[streamName], {
       get(target, property) {
         if (property === "write") {
-          return (chunk, encoding, callback) => {
-            let actualEncoding = encoding;
-            let actualCallback = callback;
-            if (typeof actualEncoding === "function") {
-              actualCallback = actualEncoding;
-              actualEncoding = undefined;
+          return (chunk: unknown, encoding?: unknown, callback?: unknown) => {
+            let actualEncoding: BufferEncoding | undefined;
+            let actualCallback: (() => void) | undefined;
+            if (typeof encoding === "function") {
+              actualCallback = encoding as () => void;
+            } else {
+              if (typeof encoding === "string") actualEncoding = encoding as BufferEncoding;
+              if (typeof callback === "function") actualCallback = callback as () => void;
             }
             const text = Buffer.isBuffer(chunk)
-              ? chunk.toString(typeof actualEncoding === "string" ? actualEncoding : "utf8")
+              ? chunk.toString(actualEncoding || "utf8")
               : String(chunk);
             const location = callsiteLocation(run);
             emitLog(run, streamName, location.line, location.column, [], {
               formattedText: text,
             });
             if (typeof actualCallback === "function") {
-              nativeQueueMicrotask(() => actualCallback());
+              nativeQueueMicrotask(() => actualCallback?.());
             }
             return true;
           };
@@ -432,7 +546,7 @@ function createProcessProxy(run) {
         const value = Reflect.get(target, property, target);
         return typeof value === "function" ? value.bind(target) : value;
       },
-    });
+    }) as NodeJS.WriteStream;
 
   const stdout = makeStream("stdout");
   const stderr = makeStream("stderr");
@@ -458,32 +572,31 @@ function createProcessProxy(run) {
       return typeof value === "function" ? value.bind(target) : value;
     },
     set(target, property, value) {
-      target[property] = value;
-      return true;
+      return Reflect.set(target, property, value, target);
     },
   });
 }
 
-function removeTimer(run, handle, clearNative = true) {
+function removeTimer(run: Run, handle: unknown, clearNative = true): boolean {
   const entry = run.timers.get(handle);
   if (!entry) return false;
   run.timers.delete(handle);
   if (clearNative) {
-    if (entry.kind === "interval") nativeClearInterval(handle);
-    else if (entry.kind === "immediate") nativeClearImmediate(handle);
-    else nativeClearTimeout(handle);
+    if (entry.kind === "interval") nativeClearInterval(handle as NodeJS.Timeout);
+    else if (entry.kind === "immediate") nativeClearImmediate(handle as NodeJS.Immediate);
+    else nativeClearTimeout(handle as NodeJS.Timeout);
   }
   run.pending = Math.max(0, run.pending - 1);
   return true;
 }
 
-function timerDelay(delay) {
+function timerDelay(delay: unknown): number {
   const ms = Math.trunc(Number(delay));
   return Number.isFinite(ms) ? Math.min(2147483647, Math.max(0, ms)) : 0;
 }
 
-function makeTimer(run, kind) {
-  return function easylogTimer(callback, delay, ...args) {
+function makeTimer(run: Run, kind: TimerKind): (callback: unknown, delay?: unknown, ...args: unknown[]) => unknown {
+  return function easylogTimer(callback: unknown, delay?: unknown, ...args: unknown[]) {
     if (typeof callback !== "function") {
       throw new TypeError(`The "callback" argument must be of type function. Received ${typeof callback}`);
     }
@@ -494,8 +607,8 @@ function makeTimer(run, kind) {
 
     const wait = kind === "immediate" ? undefined : timerDelay(delay);
 
-    const entry = { kind, interval: kind === "interval" ? wait : undefined };
-    let handle;
+    const entry: TimerEntry = { kind, interval: kind === "interval" ? wait : undefined };
+    let handle: NodeJS.Timeout | NodeJS.Immediate;
     const invoke = () => {
       if (run.cancelled || run.finished) return;
 
@@ -505,8 +618,8 @@ function makeTimer(run, kind) {
       }
 
       try {
-        const result = callback(...args);
-        if (result && typeof result.then === "function") {
+        const result = (callback as (...callbackArgs: unknown[]) => unknown)(...args);
+        if (result && typeof (result as PromiseLike<unknown>).then === "function") {
           Promise.resolve(result).catch((error) => reportError(run, error));
         }
       } catch (error) {
@@ -517,17 +630,17 @@ function makeTimer(run, kind) {
     };
 
     if (kind === "interval") {
-      handle = nativeSetInterval(invoke, wait);
+      handle = nativeSetInterval(invoke, wait ?? 0);
     } else if (kind === "immediate") {
       handle = nativeSetImmediate(invoke);
     } else {
-      handle = nativeSetTimeout(invoke, wait);
+      handle = nativeSetTimeout(invoke, wait ?? 0);
     }
 
     if (run.cancelled || run.finished) {
-      if (kind === "interval") nativeClearInterval(handle);
-      else if (kind === "immediate") nativeClearImmediate(handle);
-      else nativeClearTimeout(handle);
+      if (kind === "interval") nativeClearInterval(handle as NodeJS.Timeout);
+      else if (kind === "immediate") nativeClearImmediate(handle as NodeJS.Immediate);
+      else nativeClearTimeout(handle as NodeJS.Timeout);
       return handle;
     }
 
@@ -537,7 +650,7 @@ function makeTimer(run, kind) {
   };
 }
 
-function clearTimer(run, handle, kind) {
+function clearTimer(run: Run, handle: unknown, kind: TimerKind): void {
   if (handle === undefined || handle === null) return;
   const entry = run.timers.get(handle);
   if (entry) {
@@ -545,12 +658,12 @@ function clearTimer(run, handle, kind) {
     maybeSettle(run);
     return;
   }
-  if (kind === "immediate") nativeClearImmediate(handle);
-  else nativeClearTimeout(handle);
+  if (kind === "immediate") nativeClearImmediate(handle as NodeJS.Immediate);
+  else nativeClearTimeout(handle as NodeJS.Timeout);
 }
 
-function makeFetch(run) {
-  return function easylogFetch(input, init) {
+function makeFetch(run: Run): (input: any, init?: any) => Promise<any> {
+  return function easylogFetch(input: any, init?: any): Promise<any> {
     if (!nativeFetch) {
       return Promise.reject(new Error("fetch() is not available in this Node runtime"));
     }
@@ -559,12 +672,12 @@ function makeFetch(run) {
     }
 
     const controller = new AbortController();
-    const item = { controller, cleanup: null };
+    const item: FetchEntry = { controller, cleanup: null };
     run.fetches.add(item);
     run.pending += 1;
 
-    const finalInit = { ...(init || {}), signal: controller.signal };
-    const userSignal = init && init.signal;
+    const finalInit: any = { ...(init || {}), signal: controller.signal };
+    const userSignal: any = init && init.signal;
     if (userSignal) {
       if (userSignal.aborted) {
         controller.abort(userSignal.reason);
@@ -582,7 +695,7 @@ function makeFetch(run) {
       maybeSettle(run);
     };
 
-    let promise;
+    let promise: Promise<any>;
     try {
       promise = nativeFetch(input, finalInit);
     } catch (error) {
@@ -594,7 +707,7 @@ function makeFetch(run) {
   };
 }
 
-function executeLocalModule(run, resolvedPath) {
+function executeLocalModule(run: Run, resolvedPath: string): any {
   const extension = path.extname(resolvedPath).toLowerCase();
   if (extension === ".json") {
     const raw = fs.readFileSync(resolvedPath, "utf8").replace(/^\uFEFF/, "");
@@ -606,8 +719,8 @@ function executeLocalModule(run, resolvedPath) {
 
   const source = fs.readFileSync(resolvedPath, "utf8").replace(/^\uFEFF/, "");
   const stats = fs.statSync(resolvedPath);
-  let cached = moduleTransformCache.get(resolvedPath);
-  let transformed;
+  const cached = moduleTransformCache.get(resolvedPath);
+  let transformed: string;
   if (cached && cached.mtimeMs === stats.mtimeMs && cached.size === stats.size) {
     transformed = cached.code;
   } else {
@@ -619,19 +732,19 @@ function executeLocalModule(run, resolvedPath) {
     });
   }
 
-  const moduleObject = {
+  const moduleObject: ModuleObject = {
     id: resolvedPath,
     filename: resolvedPath,
     exports: {},
     loaded: false,
-    paths: Module._nodeModulePaths(path.dirname(resolvedPath)),
+    paths: nodeModulePaths(path.dirname(resolvedPath)),
   };
   run.moduleCache.set(resolvedPath, moduleObject);
   run.localFiles.add(resolvedPath);
 
   try {
     const wrapper = `(function (exports, require, module, __filename, __dirname) {${transformed}\n})`;
-    const compiled = vm.runInContext(wrapper, run.context, { filename: resolvedPath });
+    const compiled = vm.runInContext(wrapper, run.context as vm.Context, { filename: resolvedPath });
     const moduleRequire = makeRequire(run, resolvedPath);
     run.moduleDepth += 1;
     try {
@@ -654,37 +767,44 @@ function executeLocalModule(run, resolvedPath) {
   }
 }
 
-function createRequireFor(filename) {
+function createRequireFor(filename: string): NodeRequire {
   try {
     return Module.createRequire(filename);
-  } catch (error) {
+  } catch {
     return Module.createRequire(path.join(process.cwd(), "__easylog_entry__.js"));
   }
 }
 
-function isFile(candidate) {
+function nodeModulePaths(directory: string): string[] {
+  const moduleWithPrivatePaths = Module as unknown as {
+    _nodeModulePaths(path: string): string[];
+  };
+  return moduleWithPrivatePaths._nodeModulePaths(directory);
+}
+
+function isFile(candidate: string): boolean {
   try {
     return fs.statSync(candidate).isFile();
-  } catch (error) {
+  } catch {
     return false;
   }
 }
 
-function isDirectory(candidate) {
+function isDirectory(candidate: string): boolean {
   try {
     return fs.statSync(candidate).isDirectory();
-  } catch (error) {
+  } catch {
     return false;
   }
 }
 
 const LOCAL_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".json"];
 
-function resolveLocalFile(request, fromFile) {
+function resolveLocalFile(request: string, fromFile: string): string | null {
   const base = path.resolve(path.dirname(fromFile), request);
-  const candidates = [];
+  const candidates: string[] = [];
 
-  const add = (candidate) => {
+  const add = (candidate: string) => {
     if (!candidates.includes(candidate)) candidates.push(candidate);
   };
 
@@ -720,7 +840,7 @@ function resolveLocalFile(request, fromFile) {
           }
         }
       }
-    } catch (error) {
+    } catch {
       // Fall through to index resolution.
     }
     for (const extension of LOCAL_EXTENSIONS) {
@@ -732,12 +852,12 @@ function resolveLocalFile(request, fromFile) {
   return null;
 }
 
-function makeRequire(run, fromFile) {
+function makeRequire(run: Run, fromFile: string): NodeRequire {
   const hostRequire = createRequireFor(fromFile);
 
-  const easylogRequire = (request) => {
+  const easylogRequire: any = (request: unknown): unknown => {
     if (typeof request !== "string") {
-      throw new TypeError("The \"id\" argument must be of type string.");
+      throw new TypeError('The "id" argument must be of type string.');
     }
     if (Module.isBuiltin(request) || request.startsWith("node:")) {
       return hostRequire(request);
@@ -750,7 +870,9 @@ function makeRequire(run, fromFile) {
 
     const resolved = resolveLocalFile(request, fromFile);
     if (!resolved) {
-      const error = new Error(`Cannot find module '${request}' imported from ${fromFile}`);
+      const error = new Error(`Cannot find module '${request}' imported from ${fromFile}`) as Error & {
+        code?: string;
+      };
       error.code = "MODULE_NOT_FOUND";
       throw error;
     }
@@ -759,7 +881,7 @@ function makeRequire(run, fromFile) {
     if (cached) return cached.exports;
 
     if (resolved.endsWith(".json") || resolved.endsWith(".node")) {
-      const moduleObject = {
+      const moduleObject: ModuleObject = {
         id: resolved,
         filename: resolved,
         exports: executeLocalModule(run, resolved),
@@ -772,22 +894,22 @@ function makeRequire(run, fromFile) {
     return executeLocalModule(run, resolved);
   };
 
-  easylogRequire.resolve = (request, options) => {
+  easylogRequire.resolve = (request: unknown, options?: { paths?: string[] }) => {
     if (typeof request === "string" && (request.startsWith(".") || path.isAbsolute(request))) {
       const resolved = resolveLocalFile(request, fromFile);
       if (resolved) return resolved;
     }
-    return hostRequire.resolve(request, options);
+    return hostRequire.resolve(String(request), options);
   };
   easylogRequire.cache = run.moduleCache;
   easylogRequire.main = run.mainModule;
   easylogRequire.extensions = hostRequire.extensions;
-  return easylogRequire;
+  return easylogRequire as NodeRequire;
 }
 
-function createSandbox(run) {
-  const sandbox = {};
-  const mainModule = {
+function createSandbox(run: Run): vm.Context {
+  const sandbox: Record<string, any> = {};
+  const mainModule: ModuleObject = {
     id: ".",
     filename: run.filename,
     exports: {},
@@ -796,10 +918,10 @@ function createSandbox(run) {
   };
   run.mainModule = mainModule;
 
-  sandbox.__easylog_log = (method, line, column, ...args) => {
+  sandbox.__easylog_log = (method: unknown, line: unknown, column: unknown, ...args: unknown[]) => {
     emitLog(run, String(method), Number(line), Number(column), args);
   };
-  sandbox.__easylog_value = (line, column, name, value) => {
+  sandbox.__easylog_value = (line: unknown, column: unknown, name: unknown, value: unknown) => {
     emitValue(run, Number(line), Number(column), String(name || ""), value);
   };
 
@@ -838,17 +960,17 @@ function createSandbox(run) {
   sandbox.setTimeout = setTimeoutWrapper;
   sandbox.setInterval = setIntervalWrapper;
   sandbox.setImmediate = setImmediateWrapper;
-  sandbox.clearTimeout = (handle) => clearTimer(run, handle, "timeout");
-  sandbox.clearInterval = (handle) => clearTimer(run, handle, "interval");
-  sandbox.clearImmediate = (handle) => clearTimer(run, handle, "immediate");
-  sandbox.queueMicrotask = (callback) => {
+  sandbox.clearTimeout = (handle: unknown) => clearTimer(run, handle, "timeout");
+  sandbox.clearInterval = (handle: unknown) => clearTimer(run, handle, "interval");
+  sandbox.clearImmediate = (handle: unknown) => clearTimer(run, handle, "immediate");
+  sandbox.queueMicrotask = (callback: unknown) => {
     if (typeof callback !== "function") {
-      throw new TypeError("The \"callback\" argument must be of type function.");
+      throw new TypeError('The "callback" argument must be of type function.');
     }
     nativeQueueMicrotask(() => {
       if (run.cancelled || run.finished) return;
       try {
-        callback();
+        (callback as () => void)();
       } catch (error) {
         reportError(run, error);
       }
@@ -858,10 +980,11 @@ function createSandbox(run) {
 
   sandbox.global = sandbox;
   sandbox.self = sandbox;
+
   return vm.createContext(sandbox, { name: `easylog:${path.basename(run.filename)}` });
 }
 
-function clearRunResources(run) {
+function clearRunResources(run: Run): void {
   for (const handle of Array.from(run.timers.keys())) {
     removeTimer(run, handle, true);
   }
@@ -870,7 +993,7 @@ function clearRunResources(run) {
   for (const item of Array.from(run.fetches)) {
     try {
       item.controller.abort(new Error("EasyLog run finished"));
-    } catch (error) {
+    } catch {
       // Ignore abort errors.
     }
     if (item.cleanup) item.cleanup();
@@ -879,7 +1002,7 @@ function clearRunResources(run) {
   run.pending = 0;
 }
 
-function clearRunInternalTimers(run) {
+function clearRunInternalTimers(run: Run): void {
   if (run.settleTimer) {
     nativeClearTimeout(run.settleTimer);
     run.settleTimer = null;
@@ -898,7 +1021,7 @@ function clearRunInternalTimers(run) {
   }
 }
 
-function startTopLevelDeadline(run) {
+function startTopLevelDeadline(run: Run): void {
   if (run.topLevelDeadline || run.cancelled || run.finished) return;
   const timeout = Number.isFinite(run.asyncTimeoutMs)
     ? Math.max(50, run.asyncTimeoutMs)
@@ -925,7 +1048,7 @@ function startTopLevelDeadline(run) {
   }, timeout);
 }
 
-function cancelActiveRun() {
+function cancelActiveRun(): void {
   const run = activeRun;
   if (!run) return;
   activeRun = null;
@@ -936,7 +1059,7 @@ function cancelActiveRun() {
   run.pendingEvents = [];
 }
 
-function startAsyncDeadline(run) {
+function startAsyncDeadline(run: Run): void {
   if (run.asyncDeadline || run.cancelled || run.finished) return;
   const timeout = Number.isFinite(run.asyncTimeoutMs)
     ? Math.max(50, run.asyncTimeoutMs)
@@ -956,7 +1079,7 @@ function startAsyncDeadline(run) {
   }, timeout);
 }
 
-function scheduleSettle(run) {
+function scheduleSettle(run: Run): void {
   if (run.settleTimer || run.cancelled || run.finished) return;
   run.settleTimer = nativeSetTimeout(() => {
     run.settleTimer = null;
@@ -969,7 +1092,7 @@ function scheduleSettle(run) {
   }, SETTLE_QUIET_MS);
 }
 
-function maybeSettle(run) {
+function maybeSettle(run: Run): void {
   if (!run || run.cancelled || run.finished || !run.topLevelDone) return;
   if (run.pending > 0) {
     if (!run.asyncDeadline) startAsyncDeadline(run);
@@ -982,7 +1105,7 @@ function maybeSettle(run) {
   scheduleSettle(run);
 }
 
-function finishRun(run) {
+function finishRun(run: Run): void {
   if (!run || run.finished) return;
   run.finished = true;
   clearRunInternalTimers(run);
@@ -992,7 +1115,7 @@ function finishRun(run) {
   if (activeRun === run) activeRun = null;
 }
 
-function finishTopLevel(run) {
+function finishTopLevel(run: Run): void {
   if (run.cancelled || run.finished || run.topLevelDone) return;
   run.topLevelDone = true;
   if (run.topLevelDeadline) {
@@ -1004,7 +1127,7 @@ function finishTopLevel(run) {
   maybeSettle(run);
 }
 
-function runMain(run, source) {
+function runMain(run: Run, source: string): void {
   let compiled;
   try {
     compiled = transformMain(source, run.filename, { showValues: run.showValues });
@@ -1021,7 +1144,7 @@ function runMain(run, source) {
   run.context = createSandbox(run);
   const wrapper = `(async()=>{${compiled.code}\n})()`;
 
-  let result;
+  let result: unknown;
   try {
     result = vm.runInContext(wrapper, run.context, {
       filename: run.filename,
@@ -1042,14 +1165,15 @@ function runMain(run, source) {
   );
 }
 
-function startRun(message) {
+function startRun(message: RunMessage): void {
   cancelActiveRun();
 
-  const run = {
-    id: message.id,
-    filename: typeof message.filename === "string" && message.filename.length > 0
-      ? message.filename
-      : path.join(process.cwd(), "__easylog_scratch__.js"),
+  const run: Run = {
+    id: typeof message.id === "number" ? message.id : 0,
+    filename:
+      typeof message.filename === "string" && message.filename.length > 0
+        ? message.filename
+        : path.join(process.cwd(), "__easylog_scratch__.js"),
     showValues: message.showValues === true,
     asyncTimeoutMs: Number.isFinite(Number(message.asyncTimeoutMs))
       ? Math.max(50, Number(message.asyncTimeoutMs))
@@ -1090,15 +1214,16 @@ function startRun(message) {
   }
 }
 
-process.on("message", (message) => {
+process.on("message", (message: unknown) => {
   if (!message || typeof message !== "object") return;
-  if (message.type === "run") {
-    startRun(message);
-  } else if (message.type === "cancel") {
-    if (activeRun && (message.id === undefined || activeRun.id === message.id)) {
+  const msg = message as RunMessage;
+  if (msg.type === "run") {
+    startRun(msg);
+  } else if (msg.type === "cancel") {
+    if (activeRun && (msg.id === undefined || activeRun.id === msg.id)) {
       cancelActiveRun();
     }
-  } else if (message.type === "shutdown") {
+  } else if (msg.type === "shutdown") {
     cancelActiveRun();
     process.exit(0);
   }
@@ -1109,11 +1234,11 @@ process.on("disconnect", () => {
   process.exit(0);
 });
 
-process.on("unhandledRejection", (reason) => {
+process.on("unhandledRejection", (reason: unknown) => {
   if (activeRun) reportError(activeRun, reason);
 });
 
-process.on("uncaughtException", (error) => {
+process.on("uncaughtException", (error: Error) => {
   if (activeRun) {
     reportError(activeRun, error);
     if (!activeRun.finished) {
@@ -1123,8 +1248,10 @@ process.on("uncaughtException", (error) => {
     return;
   }
   try {
-    process.stderr.write(`[easylog-runner] uncaught exception: ${error && error.stack ? error.stack : String(error)}\n`);
-  } catch (writeError) {
+    process.stderr.write(
+      `[easylog-runner] uncaught exception: ${error && error.stack ? error.stack : String(error)}\n`,
+    );
+  } catch {
     // Nothing else we can do here.
   }
 });

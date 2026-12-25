@@ -9,6 +9,9 @@ Cargo.toml
 Cargo.lock
 extension.toml
 extension.wasm
+tsconfig.json
+shared/**
+vscode/**
 server/src/**
 server/test/**
 server/node_modules/**
@@ -18,7 +21,7 @@ server/package-lock.json
 server/dist/*.map
 bin/**
 examples/**
-vscode/test/**
+dist/test/**
 **/*.test.js
 **/.DS_Store
 **/*.png

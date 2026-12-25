@@ -1,21 +1,30 @@
-"use strict";
+import test from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import type { TestContext } from "node:test";
 
-const test = require("node:test");
-const assert = require("node:assert/strict");
-const { execFileSync } = require("node:child_process");
-const fs = require("node:fs");
-const os = require("node:os");
-const path = require("node:path");
-
-const {
+import {
   LspClient,
   diagnosticText,
   findDiagnostic,
   makeProject,
+  requireDiagnostic,
   sleep,
-} = require("./helpers");
+} from "./helpers";
+import type { InlayHintInfo, LspDiagnostic } from "./helpers";
 
-async function withClient(t, options = {}) {
+interface WithClientOptions {
+  project?: string;
+  files?: Record<string, string>;
+  env?: Record<string, string | undefined>;
+  useServerDefaults?: boolean;
+  initializationOptions?: Record<string, unknown>;
+}
+
+async function withClient(t: TestContext, options: WithClientOptions = {}) {
   const project = options.project || makeProject(options.files || {});
   const client = new LspClient({ cwd: project, env: options.env });
   t.after(async () => {
@@ -31,51 +40,58 @@ async function withClient(t, options = {}) {
   return { client, project, initResult };
 }
 
-function lineLength(text, line) {
+function lineLength(text: string, line: number): number {
   return text.split(/\r?\n/)[line].length;
+}
+
+function lastDiagnostics(client: LspClient, uri: string): LspDiagnostic[] {
+  const snapshot = client.diagnostics.get(uri);
+  assert.ok(snapshot, `diagnostics snapshot present for ${uri}`);
+  return snapshot.diagnostics;
 }
 
 const PAUSE_SCRIPT = path.join(__dirname, "..", "..", "bin", "easylog-toggle");
 
-function makePauseDir(t) {
+function makePauseDir(t: TestContext): string {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "easylog-pause-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   // Sibling `disabled` marker lives next to the paused directory.
   return path.join(root, "paused");
 }
 
-function pauseCli(pauseDir, ...args) {
+function pauseCli(pauseDir: string, ...args: string[]): string {
   return execFileSync("/bin/sh", [PAUSE_SCRIPT, ...args], {
     env: { ...process.env, EASYLOG_PAUSE_DIR: pauseDir },
     encoding: "utf8",
   });
 }
 
-function startFile(pauseDir, filePath) {
+function startFile(pauseDir: string, filePath: string): string {
   return pauseCli(pauseDir, "start-file", filePath);
 }
 
-function stopFile(pauseDir, filePath) {
+function stopFile(pauseDir: string, filePath: string): string {
   return pauseCli(pauseDir, "stop-file", filePath);
 }
 
-function startGlobal(pauseDir) {
+function startGlobal(pauseDir: string): string {
   return pauseCli(pauseDir, "start-global");
 }
 
-function stopGlobal(pauseDir) {
+function stopGlobal(pauseDir: string): string {
   return pauseCli(pauseDir, "stop-global");
 }
 
-function preview(diag) {
+function preview(diag: LspDiagnostic): string {
   return String(diag.message).split("\n")[0];
 }
 
-function childPids(pid) {
+function childPids(pid: number | undefined): number[] {
+  if (pid === undefined) return [];
   try {
     const output = execFileSync("pgrep", ["-P", String(pid)], { encoding: "utf8" }).trim();
     return output ? output.split(/\s+/).map(Number) : [];
-  } catch (error) {
+  } catch {
     return [];
   }
 }
@@ -116,7 +132,7 @@ test("inlay-hint presentation exposes value output as hoverable hints with Markd
   assert.equal(snapshot.diagnostics[0].range.start.line, 4);
   assert.ok(client.inlayRefreshCount > 0, "server asked the client to refresh inlay hints");
 
-  let hints = [];
+  let hints: InlayHintInfo[] = [];
   const deadline = Date.now() + 5000;
   while (Date.now() < deadline) {
     hints = await client.inlayHints(uri);
@@ -141,6 +157,7 @@ test("inlay-hint presentation exposes value output as hoverable hints with Markd
   }
 
   const doubledHint = hints.find((item) => item.position.line === 2);
+  assert.ok(doubledHint, "doubled hint is present");
   assert.match(doubledHint.tooltip.value, /```json\n/);
   assert.ok(doubledHint.tooltip.value.includes("doubled = [\n  2,\n  4,\n  6\n]"));
   assert.ok(doubledHint.tooltip.value.includes("```"));
@@ -214,7 +231,7 @@ test("shows values and console output as inline hint diagnostics", async (t) => 
   ]);
 
   for (let line = 0; line < 6; line += 1) {
-    const diag = findDiagnostic(snapshot, line);
+    const diag = requireDiagnostic(snapshot, line);
     assert.ok(diag, `diagnostic present for line ${line}`);
     assert.equal(diag.range.start.line, line);
     assert.equal(diag.range.end.line, line);
@@ -225,8 +242,8 @@ test("shows values and console output as inline hint diagnostics", async (t) => 
 
   // The diagnostic message is MarkdownContent: inline shows the first line,
   // while the diagnostic dialog renders the full detail block.
-  const grouped = findDiagnostic(snapshot, 4);
-  assert.equal(grouped.rawMessage.kind, "markdown");
+  const grouped = requireDiagnostic(snapshot, 4);
+  assert.equal((grouped.rawMessage as { kind?: string }).kind, "markdown");
   const detailLines = grouped.message.split("\n");
   assert.equal(detailLines[0], "total = 12  │  12");
   assert.ok(detailLines.includes("total = 12"));
@@ -265,11 +282,11 @@ test("defaults to console-only output and can opt into value probes", async (t) 
       diags.some((diag) => preview(diag) === "doubled = [ 2, 4 ]"),
     { afterSeq: first.seq },
   );
-  assert.equal(findDiagnostic(shown, 0).message.split("\n")[0], "hidden = 'secret'");
-  assert.equal(findDiagnostic(shown, 1).message.split("\n")[0], "doubled = [ 2, 4 ]");
-  assert.equal(findDiagnostic(shown, 2).message.split("\n")[0], "doubled: [ 2, 4 ]");
-  assert.equal(findDiagnostic(shown, 3).message.split("\n")[0], "[warn] careful");
-  assert.equal(findDiagnostic(shown, 4).message.split("\n")[0], "'secret'");
+  assert.equal(requireDiagnostic(shown, 0).message.split("\n")[0], "hidden = 'secret'");
+  assert.equal(requireDiagnostic(shown, 1).message.split("\n")[0], "doubled = [ 2, 4 ]");
+  assert.equal(requireDiagnostic(shown, 2).message.split("\n")[0], "doubled: [ 2, 4 ]");
+  assert.equal(requireDiagnostic(shown, 3).message.split("\n")[0], "[warn] careful");
+  assert.equal(requireDiagnostic(shown, 4).message.split("\n")[0], "'secret'");
 });
 
 test("console-only default shows async TypeScript logs at their call line", async (t) => {
@@ -289,7 +306,7 @@ test("console-only default shows async TypeScript logs at their call line", asyn
     { minVersion: 1 },
   );
   assert.equal(snapshot.diagnostics.length, 1);
-  assert.equal(findDiagnostic(snapshot, 2).message.split("\n")[0], "later 42");
+  assert.equal(requireDiagnostic(snapshot, 2).message.split("\n")[0], "later 42");
   assert.equal(findDiagnostic(snapshot, 0), undefined);
   assert.equal(findDiagnostic(snapshot, 1), undefined);
 });
@@ -304,13 +321,13 @@ test("caps inline items and numbers overflow on busy lines", async (t) => {
   const uri = client.didOpen(file, source);
 
   const snapshot = await client.waitForDiagnostics(uri, (diags) => diags.length === 2);
-  const line0 = findDiagnostic(snapshot, 0);
+  const line0 = requireDiagnostic(snapshot, 0);
   const firstLine = line0.message.split("\n")[0];
   assert.match(firstLine, /a = 1  │  b = 2  │  c = 3  │  d = 4  │  e = 5  │  … \(\+2 more\)/);
   assert.ok(line0.message.split("\n").includes("f = 6"));
   assert.ok(line0.message.split("\n").includes("g = 7"));
 
-  const line1 = findDiagnostic(snapshot, 1);
+  const line1 = requireDiagnostic(snapshot, 1);
   assert.equal(
     line1.message.split("\n")[0],
     "one  │  two  │  three",
@@ -335,18 +352,18 @@ test("diagnostic dialog shows the full expanded output as Markdown", async (t) =
   const snapshot = await client.waitForDiagnostics(uri, (diags) => diags.length === 3);
 
   // Inline preview stays one collapsed line; the dialog has every line.
-  const multiline = findDiagnostic(snapshot, 0);
+  const multiline = requireDiagnostic(snapshot, 0);
   assert.equal(preview(multiline), "first line ⏎ second line");
-  assert.equal(multiline.rawMessage.kind, "markdown");
+  assert.equal((multiline.rawMessage as { kind?: string }).kind, "markdown");
   assert.match(multiline.message, /```text\nfirst line\nsecond line\n```/);
 
   // Long output is truncated inline but complete in the dialog.
-  const long = findDiagnostic(snapshot, 1);
+  const long = requireDiagnostic(snapshot, 1);
   assert.ok(preview(long).endsWith("…"));
   assert.ok(long.message.includes(longText));
 
   // Even when the inline preview caps at 5 items, the dialog lists all of them.
-  const capped = findDiagnostic(snapshot, 2);
+  const capped = requireDiagnostic(snapshot, 2);
   assert.match(preview(capped), /… \(\+2 more\)/);
   assert.ok(capped.message.includes("n 6"));
   assert.ok(capped.message.includes("n 7"));
@@ -369,14 +386,14 @@ test("dialog shows complete, pretty-printed arrays and JSON", async (t) => {
   const snapshot = await client.waitForDiagnostics(uri, (diags) => diags.length === 3);
 
   // Compact inline preview stays capped, but the dialog has every array item.
-  const arrayDiag = findDiagnostic(snapshot, 1);
+  const arrayDiag = requireDiagnostic(snapshot, 1);
   assert.ok(preview(arrayDiag).length < 250);
   assert.match(arrayDiag.message, /```json\n\[\n  1,\n  2,\n/);
   assert.ok(arrayDiag.message.includes("\n  119,\n  120\n]"));
   assert.ok(!arrayDiag.message.includes("more items"));
 
   // JSON.stringify output is detected and beautified with every entry kept.
-  const jsonDiag = findDiagnostic(snapshot, 2);
+  const jsonDiag = requireDiagnostic(snapshot, 2);
   assert.match(jsonDiag.message, /```json\n\{\n  "user": \{\n    "name": "Ada",/);
   assert.ok(jsonDiag.message.includes('"entries": ['));
   assert.ok(jsonDiag.message.includes('"id": 79,'));
@@ -384,7 +401,7 @@ test("dialog shows complete, pretty-printed arrays and JSON", async (t) => {
   assert.ok(!jsonDiag.message.includes('\\"user\\"'));
 
   // Mixed console arguments use the JS highlighter and expand objects too.
-  const mixedDiag = findDiagnostic(snapshot, 3);
+  const mixedDiag = requireDiagnostic(snapshot, 3);
   assert.match(mixedDiag.message, /```js\nlabel \{\n  a: 1,\n  b: \[\n    1,\n    2,\n    3\n  \]\n\}/);
 });
 
@@ -404,19 +421,19 @@ test("dialog falls back to JS inspection for non-JSON values and caps huge text"
 
   const snapshot = await client.waitForDiagnostics(uri, (diags) => diags.length === 3);
 
-  const cyclic = findDiagnostic(snapshot, 1);
+  const cyclic = requireDiagnostic(snapshot, 1);
   assert.match(
     cyclic.message,
     /```js\n<ref \*1> \{\n  name: 'loop',\n  self: \[Circular \*1\]\n\}/,
   );
 
-  const exotic = findDiagnostic(snapshot, 2);
+  const exotic = requireDiagnostic(snapshot, 2);
   assert.match(exotic.message, /```js\n\{\n  when: 1970-01-01T00:00:00\.000Z,/);
   assert.ok(exotic.message.includes("Map(1)"));
   assert.ok(exotic.message.includes("10n"));
 
   // Extremely long output is bounded in the event/dialog with a clear notice.
-  const capped = findDiagnostic(snapshot, 3);
+  const capped = requireDiagnostic(snapshot, 3);
   assert.ok(preview(capped).endsWith("…"));
   assert.ok(capped.message.includes("\n… output truncated\n```"));
   assert.ok(capped.message.length < 51000);
@@ -430,7 +447,7 @@ test("value probe dialogs expand big values instead of using the preview", async
   const uri = client.didOpen(file, "const big = Array.from({ length: 90 }, (_, i) => i + 1);\n");
 
   const snapshot = await client.waitForDiagnostics(uri, (diags) => diags.length === 1);
-  const diag = findDiagnostic(snapshot, 0);
+  const diag = requireDiagnostic(snapshot, 0);
   assert.ok(preview(diag).endsWith("…"));
   assert.match(diag.message, /```json\nbig = \[\n  1,\n  2,\n/);
   assert.ok(diag.message.includes("\n  89,\n  90\n]"));
@@ -503,12 +520,12 @@ test("transforms and runs TSX with a JSX runtime", async (t) => {
   const uri = client.didOpen(file, source);
 
   const snapshot = await client.waitForDiagnostics(uri, (diags) => diags.length === 3);
-  const element = findDiagnostic(snapshot, 1);
+  const element = requireDiagnostic(snapshot, 1);
   assert.equal(
     element.message.split("\n")[0],
     "element = { type: 'h1', props: { className: 'title', children: [ 'Hello ', 'Zed' ] } }",
   );
-  const log = findDiagnostic(snapshot, 2);
+  const log = requireDiagnostic(snapshot, 2);
   assert.equal(log.message.split("\n")[0], "h1 title [ 'Hello ', 'Zed' ]");
 });
 
@@ -534,6 +551,7 @@ test("reports runtime errors as error diagnostics with a range and stack", async
   );
 
   const error = snapshot.diagnostics.find((diag) => diag.severity === 1);
+  assert.ok(error, "error diagnostic is present");
   assert.equal(error.source, "EasyLog");
   assert.equal(error.range.start.line, 3);
   assert.ok(
@@ -561,14 +579,15 @@ test("attributes errors to the right line when probes and logs share lines", asy
     diags.some((diag) => diag.severity === 1),
   );
   const error = snapshot.diagnostics.find((diag) => diag.severity === 1);
+  assert.ok(error, "error diagnostic is present");
   assert.equal(error.range.start.line, 2);
   assert.match(
     error.message.split("\n")[0],
     /^TypeError: Cannot read properties of undefined \(reading 'deep'\)/,
   );
-  assert.ok(findDiagnostic(snapshot, 0).message.includes("first"));
-  assert.equal(findDiagnostic(snapshot, 1).message.split("\n")[0], "obj = {}");
-  assert.equal(findDiagnostic(snapshot, 2).severity, 1);
+  assert.ok(requireDiagnostic(snapshot, 0).message.includes("first"));
+  assert.equal(requireDiagnostic(snapshot, 1).message.split("\n")[0], "obj = {}");
+  assert.equal(requireDiagnostic(snapshot, 2).severity, 1);
   assert.equal(findDiagnostic(snapshot, 3), undefined, "statements after the error do not run");
 });
 
@@ -582,6 +601,7 @@ test("reports syntax errors with a code frame", async (t) => {
     diags.some((diag) => diag.severity === 1 && /^SyntaxError:/.test(diag.message)),
   );
   const error = snapshot.diagnostics.find((diag) => diag.severity === 1);
+  assert.ok(error, "syntax error diagnostic is present");
   assert.equal(error.range.start.line, 1);
   assert.match(error.message, /^SyntaxError:/);
   assert.match(error.message, /const broken = ;/);
@@ -616,12 +636,12 @@ test("streams async output including timers and top-level await", async (t) => {
     { timeoutMs: 8000 },
   );
 
-  assert.equal(findDiagnostic(snapshot, 0).message.split("\n")[0], "start = 'go'");
-  assert.equal(findDiagnostic(snapshot, 1).message.split("\n")[0], "sync");
-  assert.equal(findDiagnostic(snapshot, 3).message.split("\n")[0], "timer fired");
-  assert.equal(findDiagnostic(snapshot, 7).message.split("\n")[0], "awaited");
-  assert.equal(findDiagnostic(snapshot, 10).message.split("\n")[0], "answer = 42");
-  assert.equal(findDiagnostic(snapshot, 11).message.split("\n")[0], "answer 42");
+  assert.equal(requireDiagnostic(snapshot, 0).message.split("\n")[0], "start = 'go'");
+  assert.equal(requireDiagnostic(snapshot, 1).message.split("\n")[0], "sync");
+  assert.equal(requireDiagnostic(snapshot, 3).message.split("\n")[0], "timer fired");
+  assert.equal(requireDiagnostic(snapshot, 7).message.split("\n")[0], "awaited");
+  assert.equal(requireDiagnostic(snapshot, 10).message.split("\n")[0], "answer = 42");
+  assert.equal(requireDiagnostic(snapshot, 11).message.split("\n")[0], "answer 42");
   assert.equal(
     snapshot.diagnostics.some((diag) => diag.severity === 1),
     false,
@@ -631,6 +651,7 @@ test("streams async output including timers and top-level await", async (t) => {
   // Give the runner time to settle; nothing else (like a timeout notice) should appear.
   await sleep(150);
   const final = client.diagnostics.get(uri);
+  assert.ok(final, "final diagnostics snapshot is available");
   assert.ok(!diagnosticText(final).includes("timed out"));
   assert.ok(!diagnosticText(final).includes("stopped waiting"));
 });
@@ -648,6 +669,7 @@ test("kills stuck synchronous code after syncTimeoutMs and recovers on edit", as
     { timeoutMs: 5000 },
   );
   const error = timedOut.diagnostics.find((diag) => diag.severity === 1);
+  assert.ok(error, "timeout diagnostic is present");
   assert.match(error.message.split("\n")[0], /Execution timed out after 350ms/);
   assert.match(error.message, /infinite loop|blocking/i);
 
@@ -680,6 +702,7 @@ test("times out a never-resolving top-level await with timeoutMs", async (t) => 
     { timeoutMs: 5000 },
   );
   const error = snapshot.diagnostics.find((diag) => diag.severity === 1);
+  assert.ok(error, "timeout diagnostic is present");
   assert.equal(error.range.start.line, 0);
   assert.match(error.message.split("\n")[0], /Execution timed out after 400ms/);
   assert.match(error.message, /started = 1/);
@@ -750,14 +773,14 @@ test("resolves local TypeScript imports and suppresses module top-level logs", a
   const text = diagnosticText(snapshot);
   assert.ok(!text.includes("math module loaded"), "top-level logs in imported modules are suppressed");
   assert.equal(findDiagnostic(snapshot, 0), undefined);
-  assert.equal(findDiagnostic(snapshot, 1).message.split("\n")[0], "p = { x: 0, y: 0 }");
-  assert.equal(findDiagnostic(snapshot, 2).message.split("\n")[0], "q = { x: 3, y: 4 }");
-  assert.equal(findDiagnostic(snapshot, 3).message.split("\n")[0], "d = 5");
+  assert.equal(requireDiagnostic(snapshot, 1).message.split("\n")[0], "p = { x: 0, y: 0 }");
+  assert.equal(requireDiagnostic(snapshot, 2).message.split("\n")[0], "q = { x: 3, y: 4 }");
+  assert.equal(requireDiagnostic(snapshot, 3).message.split("\n")[0], "d = 5");
   assert.equal(
-    findDiagnostic(snapshot, 4).message.split("\n")[0],
+    requireDiagnostic(snapshot, 4).message.split("\n")[0],
     "shouting hi  │  loud = 'HI'",
   );
-  assert.equal(findDiagnostic(snapshot, 5).message.split("\n")[0], "distance 5 5");
+  assert.equal(requireDiagnostic(snapshot, 5).message.split("\n")[0], "distance 5 5");
 });
 
 test("supports incremental content changes", async (t) => {
@@ -778,7 +801,7 @@ test("supports incremental content changes", async (t) => {
     (diags) => Boolean(findDiagnostic({ diagnostics: diags }, 1)?.message.startsWith("b = 42")),
     { minVersion: 2, afterSeq: first.seq },
   );
-  assert.equal(findDiagnostic(second, 1).message.split("\n")[0], "b = 42");
+  assert.equal(requireDiagnostic(second, 1).message.split("\n")[0], "b = 42");
 });
 
 test("honors showValues and updates configuration at runtime", async (t) => {
@@ -797,8 +820,8 @@ test("honors showValues and updates configuration at runtime", async (t) => {
     (diags) => diags.length === 2 && diags.some((diag) => diag.message.startsWith("hidden = 1")),
     { afterSeq: hidden.seq },
   );
-  assert.equal(findDiagnostic(shown, 0).message.split("\n")[0], "hidden = 1");
-  assert.equal(findDiagnostic(shown, 1).message.split("\n")[0], "visible");
+  assert.equal(requireDiagnostic(shown, 0).message.split("\n")[0], "hidden = 1");
+  assert.equal(requireDiagnostic(shown, 1).message.split("\n")[0], "visible");
 });
 
 test("bounds live runner processes and restarts evicted runners on edit", async (t) => {
@@ -833,8 +856,8 @@ test("bounds live runner processes and restarts evicted runners on edit", async 
       diags.some((diag) => diag.message.startsWith("alpha edited")),
     { afterSeq },
   );
-  assert.equal(findDiagnostic(edited, 0).message.split("\n")[0], "alpha = 10");
-  assert.equal(findDiagnostic(edited, 1).message.split("\n")[0], "alpha edited");
+  assert.equal(requireDiagnostic(edited, 0).message.split("\n")[0], "alpha = 10");
+  assert.equal(requireDiagnostic(edited, 1).message.split("\n")[0], "alpha edited");
   await sleep(150);
   assert.equal(childPids(client.server.pid).length, 1);
 });
@@ -859,7 +882,7 @@ test("stops an idle runner and restarts it on the next edit", async (t) => {
     (diags) => diags.some((diag) => diag.message.startsWith("second = 2")),
     { afterSeq: first.seq },
   );
-  assert.equal(findDiagnostic(second, 0).message.split("\n")[0], "second = 2");
+  assert.equal(requireDiagnostic(second, 0).message.split("\n")[0], "second = 2");
   assert.equal(childPids(client.server.pid).length, 1);
 });
 
@@ -886,13 +909,13 @@ test("stop-file stops a file and start-file resumes it; repeated actions are ide
   // Repeating stop-file changes nothing and does not re-run anything.
   assert.match(stopFile(pauseDir, file), /stopped/);
   await sleep(100);
-  assert.equal(client.diagnostics.get(uri).diagnostics.length, 0);
+  assert.equal(lastDiagnostics(client, uri).length, 0);
   assert.equal(childPids(client.server.pid).length, 0);
 
   // Edits while stopped produce no output and do not start a runner.
   client.didChange(uri, "const count = 2;\nconsole.log('edited while stopped');\n", 2);
   await sleep(150);
-  assert.equal(client.diagnostics.get(uri).diagnostics.length, 0);
+  assert.equal(lastDiagnostics(client, uri).length, 0);
   assert.equal(childPids(client.server.pid).length, 0);
 
   // Starting re-runs the latest text right away.
@@ -910,7 +933,7 @@ test("stop-file stops a file and start-file resumes it; repeated actions are ide
   // Repeating start-file leaves the running file and its output alone.
   assert.match(startFile(pauseDir, file), /started/);
   await sleep(100);
-  assert.equal(client.diagnostics.get(uri).diagnostics.length, 2);
+  assert.equal(lastDiagnostics(client, uri).length, 2);
   assert.equal(childPids(client.server.pid).length, 1);
 });
 
@@ -928,7 +951,7 @@ test("a file stopped before opening stays silent until start-file", async (t) =>
   const uri = client.didOpen(file, text);
   const quiet = await client.waitForDiagnostics(uri, (diags) => diags.length === 0);
   await sleep(150);
-  assert.equal(client.diagnostics.get(uri).diagnostics.length, 0);
+  assert.equal(lastDiagnostics(client, uri).length, 0);
   assert.equal(childPids(client.server.pid).length, 0);
 
   startFile(pauseDir, file);
@@ -962,7 +985,7 @@ test("stopping cancels pending async output", async (t) => {
   const afterPauseSeq = client.seq;
 
   await sleep(250);
-  assert.equal(client.diagnostics.get(uri).diagnostics.length, 0);
+  assert.equal(lastDiagnostics(client, uri).length, 0);
   assert.equal(childPids(client.server.pid).length, 0);
   const late = client.history
     .filter((snapshot) => snapshot.seq > paused.seq && snapshot.seq <= afterPauseSeq)
@@ -1005,13 +1028,13 @@ test("global start/stop is explicit and clears per-file overrides without locks"
   // Repeating stop-global is a no-op.
   assert.match(stopGlobal(pauseDir), /stopped globally/);
   await sleep(100);
-  assert.equal(client.diagnostics.get(uriA).diagnostics.length, 0);
+  assert.equal(lastDiagnostics(client, uriA).length, 0);
   assert.equal(childPids(client.server.pid).length, 0);
 
   // Edits while globally stopped are silent and do not start a runner.
   client.didChange(uriA, "console.log('edited while stopped');\n", 2);
   await sleep(150);
-  assert.equal(client.diagnostics.get(uriA).diagnostics.length, 0);
+  assert.equal(lastDiagnostics(client, uriA).length, 0);
   assert.equal(childPids(client.server.pid).length, 0);
 
   // Starting one file overrides the global stop for that file only.
@@ -1022,7 +1045,7 @@ test("global start/stop is explicit and clears per-file overrides without locks"
     { afterSeq: stoppedA.seq, minVersion: 2 },
   );
   await sleep(150);
-  assert.equal(client.diagnostics.get(uriB).diagnostics.length, 0);
+  assert.equal(lastDiagnostics(client, uriB).length, 0);
   assert.equal(childPids(client.server.pid).length, 1);
   assert.ok(fs.existsSync(disabledFile), "global stop still set while one file overrides it");
 
@@ -1065,7 +1088,7 @@ test("global start/stop is explicit and clears per-file overrides without locks"
   );
   await sleep(100);
   assert.ok(!fs.existsSync(pauseDir), "start-global clears per-file stop override");
-  assert.equal(client.diagnostics.get(uriA).diagnostics.length, 1);
+  assert.equal(lastDiagnostics(client, uriA).length, 1);
   assert.equal(childPids(client.server.pid).length, 2);
   assert.ok(globalStartedA.seq <= client.seq);
 });
@@ -1100,7 +1123,7 @@ test("unknown requests return MethodNotFound", async (t) => {
   const { client } = await withClient(t);
   await assert.rejects(
     () => client.request("easylog/doesNotExist", {}),
-    (error) => error.code === -32601,
+    (error: unknown) => Boolean(error && typeof error === "object" && (error as { code?: unknown }).code === -32601),
   );
 });
 
@@ -1128,8 +1151,9 @@ test("reports a helpful error when code throws in a timer callback", async (t) =
     { timeoutMs: 6000 },
   );
   const error = snapshot.diagnostics.find((diag) => diag.severity === 1);
+  assert.ok(error, "timer error diagnostic is present");
   assert.match(error.message.split("\n")[0], /^RangeError: timer boom/);
   assert.equal(error.range.start.line, 2, "points at the throw inside the callback");
-  assert.ok(findDiagnostic(snapshot, 0).message.includes("start"));
-  assert.ok(findDiagnostic(snapshot, 5).message.includes("still alive"), "other timers keep running");
+  assert.ok(requireDiagnostic(snapshot, 0).message.includes("start"));
+  assert.ok(requireDiagnostic(snapshot, 5).message.includes("still alive"), "other timers keep running");
 });

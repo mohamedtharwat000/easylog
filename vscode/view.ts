@@ -1,12 +1,11 @@
-"use strict";
+import * as vscode from "vscode";
 
-const vscode = require("vscode");
+import { hoverMarkdown, mergeLanguage, parseDiagnosticMessage } from "../shared/dialog";
+import type { DialogLanguage } from "../shared/dialog";
 
-const { hoverMarkdown, mergeLanguage, parseDiagnosticMessage } = require("../shared/dialog");
+export const COPY_COMMAND = "easylog.copyOutput";
 
-const COPY_COMMAND = "easylog.copyOutput";
-
-const LSP_SEVERITY = {
+const LSP_SEVERITY: Record<number, vscode.DiagnosticSeverity> = {
   1: vscode.DiagnosticSeverity.Error,
   2: vscode.DiagnosticSeverity.Warning,
   3: vscode.DiagnosticSeverity.Information,
@@ -15,14 +14,48 @@ const LSP_SEVERITY = {
 
 const AFTER_MARGIN = "0 0 0 1.5em";
 
-function clampPosition(document, position) {
-  const line = Math.max(0, Math.min(document.lineCount - 1, Math.trunc(Number(position?.line) || 0)));
+interface RawPosition {
+  line?: unknown;
+  character?: unknown;
+}
+
+interface RawRange {
+  start?: RawPosition;
+  end?: RawPosition;
+}
+
+interface RawDiagnostic {
+  range?: RawRange;
+  message?: unknown;
+  severity?: unknown;
+  source?: unknown;
+  code?: unknown;
+}
+
+interface LineEntry {
+  preview: string;
+  detail: string;
+  language: DialogLanguage;
+  isError: boolean;
+}
+
+function clampPosition(
+  document: vscode.TextDocument,
+  position: RawPosition | undefined,
+): vscode.Position {
+  const line = Math.max(
+    0,
+    Math.min(document.lineCount - 1, Math.trunc(Number(position?.line) || 0)),
+  );
   const maxCharacter = document.lineAt(line).text.length;
-  const character = Math.max(0, Math.min(maxCharacter, Math.trunc(Number(position?.character) || 0)));
+  const character = Math.max(
+    0,
+    Math.min(maxCharacter, Math.trunc(Number(position?.character) || 0)),
+  );
   return new vscode.Position(line, character);
 }
 
-function toRange(document, range) {
+function toRange(document: vscode.TextDocument | undefined, range: RawRange | undefined): vscode.Range {
   if (!document) {
     const start = range?.start || {};
     const end = range?.end || start;
@@ -42,22 +75,30 @@ function toRange(document, range) {
  * Convert the server's Markdown diagnostics into VS Code diagnostics plus
  * per-line data used for inline previews, hover dialogs, and copy actions.
  */
-function convertDiagnostics(uriString, rawDiagnostics) {
+function convertDiagnostics(
+  uriString: string,
+  rawDiagnostics: unknown[],
+): { diagnostics: vscode.Diagnostic[]; lines: Map<number, LineEntry> } {
   const document = vscode.workspace.textDocuments.find((doc) => doc.uri.toString() === uriString);
-  const diagnostics = [];
-  const lines = new Map();
+  const diagnostics: vscode.Diagnostic[] = [];
+  const lines = new Map<number, LineEntry>();
 
   for (const raw of rawDiagnostics) {
-    if (!raw) continue;
-    const range = toRange(document, raw.range);
-    const { preview, detail, language } = parseDiagnosticMessage(raw.message);
+    if (!raw || typeof raw !== "object") continue;
+    const diagnostic = raw as RawDiagnostic;
+    const range = toRange(document, diagnostic.range);
+    const { preview, detail, language } = parseDiagnosticMessage(diagnostic.message);
     const fullText = detail || preview;
-    const severity = LSP_SEVERITY[raw.severity] ?? vscode.DiagnosticSeverity.Hint;
+    const severity =
+      (typeof diagnostic.severity === "number" ? LSP_SEVERITY[diagnostic.severity] : undefined) ??
+      vscode.DiagnosticSeverity.Hint;
 
-    const diagnostic = new vscode.Diagnostic(range, fullText, severity);
-    diagnostic.source = raw.source || "EasyLog";
-    if (typeof raw.code === "string" || typeof raw.code === "number") diagnostic.code = raw.code;
-    diagnostics.push(diagnostic);
+    const converted = new vscode.Diagnostic(range, fullText, severity);
+    converted.source = typeof diagnostic.source === "string" && diagnostic.source ? diagnostic.source : "EasyLog";
+    if (typeof diagnostic.code === "string" || typeof diagnostic.code === "number") {
+      converted.code = diagnostic.code;
+    }
+    diagnostics.push(converted);
 
     const line = range.start.line;
     const existing = lines.get(line);
@@ -78,7 +119,10 @@ function convertDiagnostics(uriString, rawDiagnostics) {
   return { diagnostics, lines };
 }
 
-function previewOptions(preview, color) {
+function previewOptions(
+  preview: string,
+  color: string,
+): vscode.DecorationInstanceRenderOptions {
   return {
     after: {
       contentText: preview,
@@ -94,7 +138,14 @@ function previewOptions(preview, color) {
  * Owns everything shown in the editor: diagnostics (Problems panel and error
  * underlines), inline previews, rich hover popups, and copied full output.
  */
-class EasyLogView {
+export class EasyLogView {
+  collection: vscode.DiagnosticCollection;
+  linesByUri: Map<string, Map<number, LineEntry>>;
+  disposed: boolean;
+  hintType: vscode.TextEditorDecorationType;
+  errorType: vscode.TextEditorDecorationType;
+  visibleEditorsListener: vscode.Disposable;
+
   constructor() {
     this.collection = vscode.languages.createDiagnosticCollection("easylog");
     // uri -> Map<line, { preview, detail, isError }>
@@ -112,9 +163,12 @@ class EasyLogView {
     });
   }
 
-  update(uriString, rawDiagnostics) {
+  update(uriString: string, rawDiagnostics: unknown): void {
     if (this.disposed) return;
-    const { diagnostics, lines } = convertDiagnostics(uriString, rawDiagnostics || []);
+    const { diagnostics, lines } = convertDiagnostics(
+      uriString,
+      Array.isArray(rawDiagnostics) ? rawDiagnostics : [],
+    );
     const uri = vscode.Uri.parse(uriString);
     this.collection.set(uri, diagnostics);
     if (lines.size === 0) this.linesByUri.delete(uriString);
@@ -122,25 +176,25 @@ class EasyLogView {
     this.refreshUri(uriString);
   }
 
-  clear(uriString) {
+  clear(uriString: string): void {
     if (this.disposed) return;
     this.collection.delete(vscode.Uri.parse(uriString));
     this.linesByUri.delete(uriString);
     this.refreshUri(uriString);
   }
 
-  clearAll() {
+  clearAll(): void {
     if (this.disposed) return;
     this.collection.clear();
     this.linesByUri.clear();
     this.refreshVisibleEditors();
   }
 
-  detail(uriString, line) {
+  detail(uriString: string, line: number): string | undefined {
     return this.linesByUri.get(uriString)?.get(line)?.detail;
   }
 
-  hover(uriString, line) {
+  hover(uriString: string, line: number): vscode.Hover | null {
     if (this.disposed) return null;
     const entry = this.linesByUri.get(uriString)?.get(line);
     if (!entry) return null;
@@ -161,21 +215,21 @@ class EasyLogView {
     return new vscode.Hover(markdown);
   }
 
-  refreshUri(uriString) {
+  refreshUri(uriString: string): void {
     for (const editor of vscode.window.visibleTextEditors) {
       if (editor.document.uri.toString() === uriString) this.applyToEditor(editor);
     }
   }
 
-  refreshVisibleEditors() {
+  refreshVisibleEditors(): void {
     for (const editor of vscode.window.visibleTextEditors) this.applyToEditor(editor);
   }
 
-  applyToEditor(editor) {
+  applyToEditor(editor: vscode.TextEditor): void {
     const uriString = editor.document.uri.toString();
     const lines = this.linesByUri.get(uriString);
-    const hints = [];
-    const errors = [];
+    const hints: vscode.DecorationOptions[] = [];
+    const errors: vscode.DecorationOptions[] = [];
 
     if (lines) {
       for (const [lineNumber, entry] of lines) {
@@ -193,7 +247,7 @@ class EasyLogView {
     editor.setDecorations(this.errorType, errors);
   }
 
-  dispose() {
+  dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
     this.visibleEditorsListener.dispose();
@@ -203,5 +257,3 @@ class EasyLogView {
     this.linesByUri.clear();
   }
 }
-
-module.exports = { COPY_COMMAND, EasyLogView };

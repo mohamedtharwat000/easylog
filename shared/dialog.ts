@@ -1,13 +1,31 @@
-"use strict";
-
 const CODE_LANGUAGES = new Set(["text", "json", "js"]);
 
-function normalizeLanguage(language) {
-  return typeof language === "string" && CODE_LANGUAGES.has(language) ? language : "text";
+export type DialogLanguage = "text" | "json" | "js";
+
+export interface DiagnosticMarkup {
+  kind: "markdown";
+  value: string;
+}
+
+export interface ParsedDiagnosticMessage {
+  preview: string;
+  detail: string;
+  language: DialogLanguage;
+}
+
+export interface HoverAction {
+  label: string;
+  href: string;
+}
+
+function normalizeLanguage(language: unknown): DialogLanguage {
+  return typeof language === "string" && CODE_LANGUAGES.has(language)
+    ? (language as DialogLanguage)
+    : "text";
 }
 
 /** Fenced code block long enough to survive backticks in the output. */
-function toMarkdownCodeBlock(text, language = "text") {
+export function toMarkdownCodeBlock(text: unknown, language: unknown = "text"): string {
   const runs = String(text).match(/`+/g) || [];
   const longest = runs.reduce((max, run) => Math.max(max, run.length), 0);
   const fence = "`".repeat(Math.max(3, longest + 1));
@@ -15,9 +33,13 @@ function toMarkdownCodeBlock(text, language = "text") {
 }
 
 /** Plain text of a diagnostic message (string or MarkupContent). */
-function messageText(message) {
+export function messageText(message: unknown): string {
   if (typeof message === "string") return message;
-  return message && typeof message.value === "string" ? message.value : "";
+  if (message && typeof message === "object" && "value" in message) {
+    const value = (message as { value?: unknown }).value;
+    if (typeof value === "string") return value;
+  }
+  return "";
 }
 
 /**
@@ -26,18 +48,26 @@ function messageText(message) {
  * the fenced block below it is the scrollable, syntax-highlighted dialog with
  * the full output.
  */
-function dialogMarkdown(preview, detail, language = "text") {
+export function dialogMarkdown(
+  preview: string,
+  detail: string | null | undefined,
+  language: unknown = "text",
+): string {
   if (!detail) return preview;
   if (detail === preview && normalizeLanguage(language) === "text") return preview;
   return `${preview}\n\n${toMarkdownCodeBlock(detail, language)}`;
 }
 
-function diagnosticMessage(preview, detail, language = "text") {
+export function diagnosticMessage(
+  preview: string,
+  detail: string | null | undefined,
+  language: unknown = "text",
+): DiagnosticMarkup {
   return { kind: "markdown", value: dialogMarkdown(preview, detail, language) };
 }
 
 /** Split a diagnostic message back into its inline preview and full detail. */
-function parseDiagnosticMessage(message) {
+export function parseDiagnosticMessage(message: unknown): ParsedDiagnosticMessage {
   const text = messageText(message);
   const newline = text.indexOf("\n");
   if (newline === -1) {
@@ -55,7 +85,7 @@ function parseDiagnosticMessage(message) {
 }
 
 /** Combine the fence language of two diagnostics merged onto the same line. */
-function mergeLanguage(first, second) {
+export function mergeLanguage(first: unknown, second: unknown): DialogLanguage {
   const a = normalizeLanguage(first);
   const b = normalizeLanguage(second);
   if (a === "js" || b === "js") return "js";
@@ -63,19 +93,14 @@ function mergeLanguage(first, second) {
   return "text";
 }
 
-function hoverMarkdown(line, detail, action, language = "text") {
+export function hoverMarkdown(
+  line: number,
+  detail: string,
+  action: HoverAction | null | undefined,
+  language: unknown = "text",
+): string {
   const title = action
     ? `**EasyLog** · line ${line + 1} · [${action.label}](${action.href})`
     : `**EasyLog** · line ${line + 1}`;
   return `${title}\n\n${toMarkdownCodeBlock(detail, language)}`;
 }
-
-module.exports = {
-  diagnosticMessage,
-  dialogMarkdown,
-  hoverMarkdown,
-  mergeLanguage,
-  messageText,
-  parseDiagnosticMessage,
-  toMarkdownCodeBlock,
-};

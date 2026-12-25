@@ -1,16 +1,15 @@
-"use strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fork } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 
-const fs = require("node:fs");
-const path = require("node:path");
-const { fork } = require("node:child_process");
-
-const { debugLog, log } = require("./logging");
+import { debugLog, log } from "./logging";
 
 // In the bundled extension `easylog-runner.cjs` sits next to the server
-// bundle; when running from source it is `runner.js`.
-const RUNNER_PATH = fs.existsSync(path.join(__dirname, "easylog-runner.cjs"))
+// bundle; when running from source it is `runner.ts`.
+export const RUNNER_PATH = fs.existsSync(path.join(__dirname, "easylog-runner.cjs"))
   ? path.join(__dirname, "easylog-runner.cjs")
-  : path.join(__dirname, "runner.js");
+  : path.join(__dirname, "runner.ts");
 
 // Managed idle runner shutdown delay: each runner is a Node process with Babel
 // loaded, so idle ones exit after a while and restart on the next edit.
@@ -19,9 +18,44 @@ const RUNNER_IDLE_MS = (() => {
   return Number.isFinite(raw) && raw > 0 ? raw : 30000;
 })();
 
+export interface RunnerRun {
+  id: number;
+  stale: boolean;
+  settled: boolean;
+}
+
+export interface RunnerDocument {
+  filename: string;
+  runner: RunnerClient | null;
+}
+
+export interface RunnerServer {
+  config: { syncTimeoutMs: number };
+  runnerCwd(doc: RunnerDocument): string;
+  onRunEvents(run: RunnerRun, events: unknown[]): void;
+  onRunSettled(run: RunnerRun): void;
+  onRunnerCrash(run: RunnerRun, reason: string): void;
+  onRunnerTimeout(run: RunnerRun, timeoutMs: number): void;
+}
+
+interface RunnerMessage {
+  type?: string;
+  id?: number;
+  events?: unknown[];
+  [key: string]: unknown;
+}
+
 /** Owns the runner child process for one document. */
-class RunnerClient {
-  constructor(server, doc) {
+export class RunnerClient {
+  server: RunnerServer;
+  doc: RunnerDocument;
+  child: ChildProcess | null;
+  currentRun: RunnerRun | null;
+  lastPongAt: number;
+  watchdog: NodeJS.Timeout | null;
+  idleTimer: NodeJS.Timeout | null;
+
+  constructor(server: RunnerServer, doc: RunnerDocument) {
     this.server = server;
     this.doc = doc;
     this.child = null;
@@ -31,16 +65,16 @@ class RunnerClient {
     this.idleTimer = null;
   }
 
-  isAlive() {
+  isAlive(): boolean {
     const child = this.child;
     return Boolean(
       child && child.exitCode === null && child.signalCode === null && !child.killed && child.connected,
     );
   }
 
-  spawn() {
+  spawn(): void {
     const cwd = this.server.runnerCwd(this.doc);
-    const env = { ...process.env };
+    const env: NodeJS.ProcessEnv = { ...process.env };
     delete env.NODE_OPTIONS;
     // When the server itself runs under an Electron runtime (e.g. VS Code's
     // extension host), the forked runner needs the same Node mode flag.
@@ -56,15 +90,15 @@ class RunnerClient {
     this.child = child;
     this.lastPongAt = Date.now();
 
-    child.on("message", (message) => this.onMessage(child, message));
+    child.on("message", (message: unknown) => this.onMessage(child, message));
     child.on("error", (error) => log("runner process error:", error && error.message));
     child.on("exit", (code, signal) => this.onExit(child, code, signal));
     for (const stream of [child.stdout, child.stderr]) {
       if (!stream) continue;
-      stream.on("data", (chunk) => {
+      stream.on("data", (chunk: Buffer) => {
         try {
           process.stderr.write(`[easylog-runner] ${chunk}`);
-        } catch (error) {
+        } catch {
           // Ignore logging failures.
         }
       });
@@ -75,41 +109,42 @@ class RunnerClient {
     debugLog(`runner started pid ${child.pid} for ${name} (cwd ${cwd})`);
   }
 
-  ensureChild() {
+  ensureChild(): ChildProcess {
     if (!this.isAlive()) {
       this.child = null;
       this.spawn();
     }
-    return this.child;
+    // spawn() always assigns this.child.
+    return this.child as ChildProcess;
   }
 
   /** Kill the current child process without reporting it as a crash. */
-  killChild(signal = "SIGKILL") {
+  killChild(signal: NodeJS.Signals = "SIGKILL"): void {
     const child = this.child;
     this.child = null;
     if (!child) return;
     try {
       child.kill(signal);
-    } catch (error) {
+    } catch {
       // Process may already be gone.
     }
   }
 
-  stopWatchdog() {
+  stopWatchdog(): void {
     if (this.watchdog) {
       clearInterval(this.watchdog);
       this.watchdog = null;
     }
   }
 
-  clearIdleTimer() {
+  clearIdleTimer(): void {
     if (this.idleTimer) {
       clearTimeout(this.idleTimer);
       this.idleTimer = null;
     }
   }
 
-  scheduleIdleShutdown() {
+  scheduleIdleShutdown(): void {
     this.clearIdleTimer();
     this.idleTimer = setTimeout(() => {
       this.idleTimer = null;
@@ -123,7 +158,7 @@ class RunnerClient {
     }, RUNNER_IDLE_MS);
   }
 
-  destroy() {
+  destroy(): void {
     this.clearIdleTimer();
     this.stopWatchdog();
     const run = this.currentRun;
@@ -135,7 +170,7 @@ class RunnerClient {
     this.killChild();
   }
 
-  startRun(run, message) {
+  startRun(run: RunnerRun, message: Record<string, unknown>): void {
     this.clearIdleTimer();
     const previous = this.currentRun;
     if (previous && !previous.settled) {
@@ -145,7 +180,7 @@ class RunnerClient {
       if (child && child.connected) {
         try {
           child.send({ type: "cancel", id: previous.id });
-        } catch (error) {
+        } catch {
           // Ignore send errors; we are about to kill it.
         }
       }
@@ -159,7 +194,7 @@ class RunnerClient {
     try {
       child.send({ ...message, type: "run" });
     } catch (error) {
-      log("failed to send run to runner:", error && error.message);
+      log("failed to send run to runner:", error instanceof Error ? error.message : error);
       this.server.onRunnerCrash(run, "Unable to start the EasyLog runner process.");
       return;
     }
@@ -169,7 +204,7 @@ class RunnerClient {
     }
   }
 
-  tick() {
+  tick(): void {
     const run = this.currentRun;
     const child = this.child;
     if (!run || run.settled || !child || !this.isAlive()) return;
@@ -188,13 +223,14 @@ class RunnerClient {
 
     try {
       child.send({ type: "ping", at: Date.now() });
-    } catch (error) {
+    } catch {
       // The exit handler reports the crash if the channel is broken.
     }
   }
 
-  onMessage(child, message) {
-    if (child !== this.child || !message || typeof message !== "object") return;
+  onMessage(child: ChildProcess, rawMessage: unknown): void {
+    if (child !== this.child || !rawMessage || typeof rawMessage !== "object") return;
+    const message = rawMessage as RunnerMessage;
 
     if (message.type === "pong") {
       this.lastPongAt = Date.now();
@@ -205,7 +241,7 @@ class RunnerClient {
     const run = this.currentRun;
     if (!run || message.id !== run.id) return;
 
-    if (message.type === "events") {
+    if (message.type === "events" && Array.isArray(message.events)) {
       this.server.onRunEvents(run, message.events);
     } else if (message.type === "topLevelSettled") {
       // Any message proves the event loop is responsive; reset the watchdog.
@@ -217,7 +253,7 @@ class RunnerClient {
     }
   }
 
-  onExit(child, code, signal) {
+  onExit(child: ChildProcess, code: number | null, signal: NodeJS.Signals | null): void {
     if (child !== this.child) return;
     this.child = null;
     this.stopWatchdog();
@@ -230,5 +266,3 @@ class RunnerClient {
     this.server.onRunnerCrash(run, `EasyLog runner stopped unexpectedly (${reason}).`);
   }
 }
-
-module.exports = { RUNNER_PATH, RunnerClient };

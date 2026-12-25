@@ -4,14 +4,15 @@
   "private": true,
   "description": "Language server and live evaluator used by the EasyLog extension.",
   "license": "MIT",
-  "main": "src/server.js",
+  "main": "dist/easylog-server.cjs",
   "engines": {
     "node": ">=20"
   },
   "scripts": {
-    "build": "node scripts/build.mjs",
-    "test": "npm run build && node --test test/*.test.js",
-    "start": "node src/server.js"
+    "build": "tsx scripts/build.ts",
+    "typecheck": "tsc --noEmit -p ../tsconfig.json",
+    "test": "npm run build && tsx --test test/*.test.ts",
+    "start": "npm run build && node dist/easylog-server.cjs"
   },
   "dependencies": {
     "@babel/core": "^7.29.21",
@@ -22,6 +23,12 @@
     "@babel/types": "^7.29.20"
   },
   "devDependencies": {
-    "esbuild": "^0.28.2"
+    "@types/babel__core": "^7.20.5",
+    "@types/babel__traverse": "^7.28.0",
+    "@types/node": "^20.19.43",
+    "@types/vscode": "^1.150.0",
+    "esbuild": "^0.28.2",
+    "tsx": "^4.23.16",
+    "typescript": "^5.9.3"
   }
 }

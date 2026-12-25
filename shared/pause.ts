@@ -1,19 +1,34 @@
-"use strict";
-
-const crypto = require("node:crypto");
-const fs = require("node:fs");
-const os = require("node:os");
-const path = require("node:path");
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 
 const FILE_START = "start";
 const FILE_STOP = "stop";
 
-function envPath(env, name, fallback) {
+export type FileOverride = typeof FILE_START | typeof FILE_STOP | null;
+export type StartStop = "started" | "stopped";
+
+export interface PauseStore {
+  pollMs: number;
+  pauseDir: string;
+  disabledFile: string;
+  ensurePauseDir(): Error | null;
+  fileOverride(filename: string): FileOverride;
+  isGloballyDisabled(): boolean;
+  isPaused(filename: string): boolean;
+  startFile(filename: string): "started";
+  stopFile(filename: string): "stopped";
+  startGlobal(): "started";
+  stopGlobal(): "stopped";
+}
+
+function envPath(env: NodeJS.ProcessEnv, name: string, fallback: string): string {
   const raw = env[name];
   return raw && raw.trim() ? raw.trim() : fallback;
 }
 
-function positiveNumber(value, fallback) {
+function positiveNumber(value: unknown, fallback: number): number {
   const number = Number(value);
   return Number.isFinite(number) && number > 0 ? number : fallback;
 }
@@ -27,7 +42,7 @@ function positiveNumber(value, fallback) {
  * stopped globally. Global actions clear every per-file override, which keeps
  * them idempotent and avoids stale markers acting like locks.
  */
-function createPauseStore(env = process.env) {
+export function createPauseStore(env: NodeJS.ProcessEnv = process.env): PauseStore {
   const pauseDir = envPath(env, "EASYLOG_PAUSE_DIR", path.join(os.homedir(), ".easylog", "paused"));
   const disabledFile = envPath(
     env,
@@ -36,7 +51,7 @@ function createPauseStore(env = process.env) {
   );
   const pollMs = positiveNumber(env.EASYLOG_PAUSE_POLL_MS, 150);
 
-  function canonicalPath(filename) {
+  function canonicalPath(filename: string): string {
     const resolved = path.resolve(filename);
     try {
       // Matches bin/easylog-toggle: real parent folder + file name.
@@ -47,75 +62,75 @@ function createPauseStore(env = process.env) {
     }
   }
 
-  function markerPath(canonical) {
+  function markerPath(canonical: string): string {
     const key = crypto.createHash("sha256").update(canonical, "utf8").digest("hex").slice(0, 32);
     return path.join(pauseDir, key);
   }
 
   // Canonical marker first (same as bin/easylog-toggle), then resolved fallback.
-  function markerPaths(filename) {
+  function markerPaths(filename: string): string[] {
     const resolved = path.resolve(filename);
     return Array.from(new Set([canonicalPath(resolved), resolved]), markerPath);
   }
 
-  function ensurePauseDir() {
+  function ensurePauseDir(): Error | null {
     try {
       fs.mkdirSync(pauseDir, { recursive: true });
     } catch (error) {
-      return error;
+      return error instanceof Error ? error : new Error(String(error));
     }
     return null;
   }
 
-  function clearFileOverrides() {
+  function clearFileOverrides(): void {
     fs.rmSync(pauseDir, { recursive: true, force: true });
   }
 
-  function fileOverride(filename) {
+  function fileOverride(filename: string): FileOverride {
     for (const marker of markerPaths(filename)) {
-      let contents;
+      let contents: string;
       try {
         contents = fs.readFileSync(marker, "utf8");
       } catch (error) {
         continue;
       }
-      const firstLine = contents.split(/\r?\n/, 1)[0].trim().toLowerCase();
+      const firstLine = (contents.split(/\r?\n/, 1)[0] || "").trim().toLowerCase();
       // Old toggle markers stored the file path; treat them as stopped.
       return firstLine === FILE_START ? FILE_START : FILE_STOP;
     }
     return null;
   }
 
-  function isGloballyDisabled() {
+  function isGloballyDisabled(): boolean {
     return fs.existsSync(disabledFile);
   }
 
   /** Effective state: an explicit file override wins over the global switch. */
-  function isPaused(filename) {
+  function isPaused(filename: string): boolean {
     const override = fileOverride(filename);
     if (override === FILE_START) return false;
     if (override === FILE_STOP) return true;
     return isGloballyDisabled();
   }
 
-  function setFileOverride(filename, state) {
+  function setFileOverride(filename: string, state: typeof FILE_START | typeof FILE_STOP): void {
     const markers = markerPaths(filename);
     fs.mkdirSync(pauseDir, { recursive: true });
     for (const marker of markers) fs.rmSync(marker, { force: true });
     fs.writeFileSync(markers[0], `${state}\n`);
   }
 
-  function startFile(filename) {
+  function startFile(filename: string): "started" {
     setFileOverride(filename, FILE_START);
     return "started";
   }
 
-  function stopFile(filename) {
+  function stopFile(filename: string): "stopped" {
     setFileOverride(filename, FILE_STOP);
     return "stopped";
   }
 
-  function startGlobal() {
+  function startGlobal(): "started" {
     // Clear per-file overrides first so a polling server never sees a stale
     // "stop" marker after the global switch turns on.
     clearFileOverrides();
@@ -123,7 +138,7 @@ function createPauseStore(env = process.env) {
     return "started";
   }
 
-  function stopGlobal() {
+  function stopGlobal(): "stopped" {
     fs.mkdirSync(path.dirname(disabledFile), { recursive: true });
     fs.writeFileSync(disabledFile, "");
     clearFileOverrides();
@@ -147,15 +162,12 @@ function createPauseStore(env = process.env) {
 
 const store = createPauseStore();
 
-module.exports = {
-  createPauseStore,
-  PAUSE_POLL_MS: store.pollMs,
-  ensurePauseDir: store.ensurePauseDir,
-  fileOverride: store.fileOverride,
-  isGloballyDisabled: store.isGloballyDisabled,
-  isPaused: store.isPaused,
-  startFile: store.startFile,
-  stopFile: store.stopFile,
-  startGlobal: store.startGlobal,
-  stopGlobal: store.stopGlobal,
-};
+export const PAUSE_POLL_MS = store.pollMs;
+export const ensurePauseDir = store.ensurePauseDir;
+export const fileOverride = store.fileOverride;
+export const isGloballyDisabled = store.isGloballyDisabled;
+export const isPaused = store.isPaused;
+export const startFile = store.startFile;
+export const stopFile = store.stopFile;
+export const startGlobal = store.startGlobal;
+export const stopGlobal = store.stopGlobal;

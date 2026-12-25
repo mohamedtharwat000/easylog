@@ -1,25 +1,24 @@
-"use strict";
+import test from "node:test";
+import assert from "node:assert/strict";
 
-const test = require("node:test");
-const assert = require("node:assert/strict");
-
-const {
+import {
   EasyLogSyntaxError,
-  transformMain: transformMainRaw,
+  transformMain as transformMainRaw,
   transformModule,
-} = require("../src/instrument");
+} from "../src/instrument";
+import type { TransformResult } from "../src/instrument";
 
 const TS_FILE = "/project/example.ts";
 const JS_FILE = "/project/example.js";
 const TSX_FILE = "/project/example.tsx";
 
 /** Most tests exercise the opt-in value probes, so enable showValues by default. */
-function transformMain(code, filename) {
+function transformMain(code: string, filename: string): TransformResult {
   return transformMainRaw(code, filename, { showValues: true });
 }
 
 /** Collapse generator line-wrapping so assertions stay readable. */
-function flat(code) {
+function flat(code: string): string {
   return code.replace(/\s*\n\s*/g, "");
 }
 

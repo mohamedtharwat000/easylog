@@ -1,23 +1,25 @@
-"use strict";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import * as vscode from "vscode";
 
-const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
-const vscode = require("vscode");
-
-const workspaceDir = process.env.EASYLOG_TEST_WORKSPACE;
-const pauseDir = process.env.EASYLOG_TEST_PAUSE_DIR;
+const workspaceDir = process.env.EASYLOG_TEST_WORKSPACE || "";
+const pauseDir = process.env.EASYLOG_TEST_PAUSE_DIR || "";
 const disabledFile = path.join(path.dirname(pauseDir), "disabled");
 
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function waitFor(label, check, timeoutMs = 15000) {
+async function waitFor<T>(
+  label: string,
+  check: () => T | null | undefined | Promise<T | null | undefined>,
+  timeoutMs = 15000,
+): Promise<T> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     try {
       const value = await check();
       if (value) return value;
-    } catch (error) {
+    } catch {
       // Keep polling until the timeout so transient API states are harmless.
     }
     await sleep(50);
@@ -25,18 +27,22 @@ async function waitFor(label, check, timeoutMs = 15000) {
   throw new Error(`Timed out waiting for ${label}`);
 }
 
-function easylogDiagnostics(uri) {
+function easylogDiagnostics(uri: vscode.Uri): vscode.Diagnostic[] {
   return vscode.languages.getDiagnostics(uri).filter((diagnostic) => diagnostic.source === "EasyLog");
 }
 
-function waitForDiagnostics(uri, predicate, label) {
+function waitForDiagnostics(
+  uri: vscode.Uri,
+  predicate: (diagnostics: vscode.Diagnostic[]) => boolean,
+  label: string,
+): Promise<vscode.Diagnostic[]> {
   return waitFor(label, () => {
     const diagnostics = easylogDiagnostics(uri);
     return predicate(diagnostics) ? diagnostics : null;
   });
 }
 
-async function openFile(name, content) {
+async function openFile(name: string, content: string): Promise<vscode.TextDocument> {
   const filename = path.join(workspaceDir, name);
   fs.writeFileSync(filename, content, "utf8");
   const document = await vscode.workspace.openTextDocument(vscode.Uri.file(filename));
@@ -44,7 +50,7 @@ async function openFile(name, content) {
   return document;
 }
 
-async function testLiveOutputHoverAndCopy() {
+async function testLiveOutputHoverAndCopy(): Promise<void> {
   const document = await openFile(
     "demo.ts",
     [
@@ -73,7 +79,7 @@ async function testLiveOutputHoverAndCopy() {
     assert.equal(diagnostic.range.end.character, lineLength);
   }
 
-  const structuredHovers = await vscode.commands.executeCommand(
+  const structuredHovers = await vscode.commands.executeCommand<vscode.Hover[]>(
     "vscode.executeHoverProvider",
     document.uri,
     new vscode.Position(1, 0),
@@ -90,7 +96,7 @@ async function testLiveOutputHoverAndCopy() {
     `expected syntax-highlighted hover dialog, got: ${JSON.stringify(structuredTexts)}`,
   );
 
-  const hovers = await vscode.commands.executeCommand(
+  const hovers = await vscode.commands.executeCommand<vscode.Hover[]>(
     "vscode.executeHoverProvider",
     document.uri,
     new vscode.Position(2, 0),
@@ -115,6 +121,7 @@ async function testLiveOutputHoverAndCopy() {
   assert.equal(await vscode.env.clipboard.readText(), "multi\nline");
 
   const editor = vscode.window.activeTextEditor;
+  assert.ok(editor, "active editor is available");
   assert.equal(editor.document.uri.toString(), document.uri.toString());
   await editor.edit((change) => {
     change.insert(new vscode.Position(3, 0), 'console.log("added", 42);\n');
@@ -127,7 +134,7 @@ async function testLiveOutputHoverAndCopy() {
   );
 }
 
-async function testRuntimeError() {
+async function testRuntimeError(): Promise<void> {
   const document = await openFile(
     "error.ts",
     ['console.log("before");', 'throw new Error("boom");', ""].join("\n"),
@@ -141,6 +148,7 @@ async function testRuntimeError() {
     "runtime error diagnostic",
   );
   const error = diagnostics.find((diagnostic) => diagnostic.severity === vscode.DiagnosticSeverity.Error);
+  assert.ok(error, "error diagnostic is present");
   assert.equal(error.source, "EasyLog");
   assert.equal(error.code, "easylog-error");
   assert.equal(error.range.start.line, 1);
@@ -148,7 +156,7 @@ async function testRuntimeError() {
   assert.match(error.message, /error\.ts/);
 }
 
-async function testAsyncOutput() {
+async function testAsyncOutput(): Promise<void> {
   const document = await openFile(
     "async.ts",
     'setTimeout(() => console.log("later", 42), 20);\n',
@@ -162,7 +170,7 @@ async function testAsyncOutput() {
   assert.equal(diagnostics[0].range.start.line, 0);
 }
 
-async function testStartStopCurrentFile() {
+async function testStartStopCurrentFile(): Promise<void> {
   const document = await openFile("startstop.ts", 'console.log("start-stop-visible");\n');
   await waitForDiagnostics(
     document.uri,
@@ -194,8 +202,9 @@ async function testStartStopCurrentFile() {
   );
 }
 
-async function testGlobalStartStopAndPerFileOverrides() {
+async function testGlobalStartStopAndPerFileOverrides(): Promise<void> {
   const otherDoc = vscode.workspace.textDocuments.find((doc) => doc.uri.fsPath.endsWith("startstop.ts"));
+  assert.ok(otherDoc, "startstop.ts is open");
   const globalDoc = await openFile("global.ts", 'console.log("global-visible");\n');
   await waitForDiagnostics(
     globalDoc.uri,
@@ -256,7 +265,7 @@ async function testGlobalStartStopAndPerFileOverrides() {
   assert.ok(!fs.existsSync(pauseDir), "start-global clears per-file overrides");
 }
 
-async function testConfigurationChange() {
+async function testConfigurationChange(): Promise<void> {
   const document = await openFile(
     "config.ts",
     ["const secret = 7;", 'console.log("visible", secret);', ""].join("\n"),
@@ -285,7 +294,7 @@ async function testConfigurationChange() {
   );
 }
 
-async function run() {
+export async function run(): Promise<void> {
   if (!workspaceDir || !pauseDir) {
     throw new Error("Missing EASYLOG_TEST_WORKSPACE or EASYLOG_TEST_PAUSE_DIR");
   }
@@ -312,5 +321,3 @@ async function run() {
   }
   console.log(`EasyLog VS Code tests passed (${tests.length})`);
 }
-
-module.exports = { run };

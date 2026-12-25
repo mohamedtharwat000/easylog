@@ -1,16 +1,15 @@
-"use strict";
-
-const test = require("node:test");
-const assert = require("node:assert/strict");
-const { spawnSync } = require("node:child_process");
-const crypto = require("node:crypto");
-const fs = require("node:fs");
-const os = require("node:os");
-const path = require("node:path");
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import type { TestContext } from "node:test";
 
 const SCRIPT = path.join(__dirname, "..", "..", "bin", "easylog-toggle");
 
-function setup(t) {
+function setup(t: TestContext): { root: string; project: string; pauseDir: string } {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "easylog-toggle-test-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const project = path.join(root, "project");
@@ -19,12 +18,12 @@ function setup(t) {
   return { root, project, pauseDir };
 }
 
-function runToggle(pauseDir, args) {
+function runToggle(pauseDir: string, args: string[]) {
   const env = { ...process.env, EASYLOG_PAUSE_DIR: pauseDir };
   return spawnSync("/bin/sh", [SCRIPT, ...args], { env, encoding: "utf8" });
 }
 
-function marker(pauseDir, canonicalPath) {
+function marker(pauseDir: string, canonicalPath: string): string {
   const key = crypto.createHash("sha256").update(canonicalPath, "utf8").digest("hex").slice(0, 32);
   return path.join(pauseDir, key);
 }

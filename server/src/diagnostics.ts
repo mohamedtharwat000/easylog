@@ -1,25 +1,77 @@
-"use strict";
-
-const { diagnosticMessage, dialogMarkdown } = require("../../shared/dialog");
-const { capText, logPrefix } = require("./format");
+import { diagnosticMessage, dialogMarkdown } from "../../shared/dialog";
+import type { DialogLanguage, DiagnosticMarkup } from "../../shared/dialog";
+import { capText, logPrefix } from "./format";
 
 const MAX_INLINE_ITEMS = 5;
 const MAX_DETAIL_LENGTH = 60000;
 
+export interface DiagnosticEvent {
+  kind: "error" | "info" | "log" | "value" | string;
+  line: number;
+  column: number;
+  endLine?: number;
+  endColumn?: number;
+  preview: string;
+  text: string;
+  method?: string;
+  name?: string;
+  textLanguage?: string;
+}
+
+export interface DiagnosticDocument {
+  lines: string[];
+  lineLength(line: number): number;
+}
+
+export interface DiagnosticRun {
+  eventsByLine: Map<number, DiagnosticEvent[]>;
+}
+
+export interface LspPosition {
+  line: number;
+  character: number;
+}
+
+export interface LspRange {
+  start: LspPosition;
+  end: LspPosition;
+}
+
+export interface LspDiagnostic {
+  range: LspRange;
+  severity: number;
+  source: string;
+  code: string;
+  message: DiagnosticMarkup;
+}
+
+export interface InlayHint {
+  position: LspPosition;
+  label: string;
+  tooltip: { kind: "markdown"; value: string };
+  paddingLeft: boolean;
+  paddingRight: boolean;
+}
+
+interface DetailPart {
+  text: string;
+  language: DialogLanguage;
+}
+
 /** Collapse a value to a single short line for the inline preview. */
-function sanitizePreview(value) {
+function sanitizePreview(value: unknown): string {
   return String(value ?? "")
     .replace(/\r\n?/g, "\n")
     .replace(/\s*\n\s*/g, " ⏎ ")
     .trim();
 }
 
-function normalizeText(value) {
+function normalizeText(value: unknown): string {
   return String(value ?? "").replace(/\r\n?/g, "\n").trimEnd();
 }
 
 /** Full, multi-line text for the diagnostic dialog. */
-function formatEventDetail(event) {
+function formatEventDetail(event: DiagnosticEvent): string {
   if (event.kind === "value") {
     const expanded = normalizeText(event.text ?? event.preview) || "(undefined)";
     return event.name ? `${event.name} = ${expanded}` : expanded;
@@ -29,7 +81,7 @@ function formatEventDetail(event) {
   return normalizeText(event.text ?? event.preview);
 }
 
-function eventLanguage(event) {
+function eventLanguage(event: DiagnosticEvent): DialogLanguage {
   if (event.kind === "log" || event.kind === "value") {
     if (event.textLanguage === "json" || event.textLanguage === "js") return event.textLanguage;
   }
@@ -37,8 +89,8 @@ function eventLanguage(event) {
 }
 
 /** Pick one fence language for all events shown on a line. */
-function combinedLanguage(parts) {
-  let language = "text";
+function combinedLanguage(parts: DetailPart[]): DialogLanguage {
+  let language: DialogLanguage = "text";
   for (const part of parts) {
     if (part.language === "js") return "js";
     if (part.language === "json") language = "json";
@@ -46,16 +98,24 @@ function combinedLanguage(parts) {
   return language;
 }
 
-function clampPosition(lines, line, character) {
+function clampPosition(
+  lines: string[],
+  line: unknown,
+  character: unknown,
+): { line: number; character: number } {
   const safeLine = Math.max(0, Math.min(lines.length - 1, Math.trunc(Number(line) || 0)));
   const maxCharacter = lines[safeLine] ? lines[safeLine].length : 0;
   const safeCharacter = Math.max(0, Math.min(maxCharacter, Math.trunc(Number(character) || 0)));
   return { line: safeLine, character: safeCharacter };
 }
 
-function buildErrorRange(lines, event) {
+function buildErrorRange(lines: string[], event: DiagnosticEvent): LspRange {
   const start = clampPosition(lines, event.line, event.column);
-  let end = clampPosition(lines, event.endLine ?? event.line, event.endColumn ?? (Number(event.column) || 0) + 1);
+  let end = clampPosition(
+    lines,
+    event.endLine ?? event.line,
+    event.endColumn ?? (Number(event.column) || 0) + 1,
+  );
   if (end.line < start.line || (end.line === start.line && end.character < start.character)) {
     end = { line: start.line, character: start.character };
   }
@@ -73,7 +133,13 @@ function buildErrorRange(lines, event) {
   };
 }
 
-function buildInlayHint(doc, lineNumber, previewLine, detail, language) {
+function buildInlayHint(
+  doc: DiagnosticDocument,
+  lineNumber: number,
+  previewLine: string,
+  detail: string,
+  language: DialogLanguage,
+): InlayHint {
   return {
     position: { line: lineNumber, character: doc.lineLength(lineNumber) },
     label: previewLine,
@@ -83,9 +149,14 @@ function buildInlayHint(doc, lineNumber, previewLine, detail, language) {
   };
 }
 
-function buildLine(doc, lineNumber, events, inlineHints) {
-  const errors = [];
-  const infoEvents = [];
+function buildLine(
+  doc: DiagnosticDocument,
+  lineNumber: number,
+  events: DiagnosticEvent[],
+  inlineHints: boolean,
+): { diagnostics: LspDiagnostic[]; hints: InlayHint[]; detail: string } | null {
+  const errors: DiagnosticEvent[] = [];
+  const infoEvents: DiagnosticEvent[] = [];
   for (const event of events) {
     if (!event) continue;
     if (event.kind === "error") errors.push(event);
@@ -93,8 +164,8 @@ function buildLine(doc, lineNumber, events, inlineHints) {
   }
 
   // The inline preview is compact and deduplicated.
-  const seen = new Set();
-  const items = [];
+  const seen = new Set<string>();
+  const items: Array<{ event: DiagnosticEvent; preview: string }> = [];
   for (const event of infoEvents) {
     const preview = sanitizePreview(event.preview);
     if (!preview || seen.has(preview)) continue;
@@ -103,7 +174,7 @@ function buildLine(doc, lineNumber, events, inlineHints) {
   }
   if (errors.length === 0 && items.length === 0) return null;
 
-  const previewParts = [];
+  const previewParts: string[] = [];
   if (errors.length > 0) previewParts.push(sanitizePreview(errors[0].preview) || "Error");
   const shown = items.slice(0, MAX_INLINE_ITEMS);
   for (const item of shown) previewParts.push(item.preview);
@@ -111,7 +182,7 @@ function buildLine(doc, lineNumber, events, inlineHints) {
   const previewLine = previewParts.join("  │  ");
 
   // The dialog always has every event in full, even when the preview is capped.
-  const detailParts = errors.map((error) => ({
+  const detailParts: DetailPart[] = errors.map((error) => ({
     text: normalizeText(error.text || error.preview || "Error"),
     language: "text",
   }));
@@ -131,8 +202,8 @@ function buildLine(doc, lineNumber, events, inlineHints) {
   // action. Value-only lines become inlay hints for clients that request
   // them (Zed), because Zed only lets the pointer hover hints, not inline
   // diagnostic previews.
-  const diagnostics = [];
-  const hints = [];
+  const diagnostics: LspDiagnostic[] = [];
+  const hints: InlayHint[] = [];
   if (errors.length > 0) {
     diagnostics.push({
       range: buildErrorRange(doc.lines, errors[0]),
@@ -164,10 +235,14 @@ function buildLine(doc, lineNumber, events, inlineHints) {
  * hint diagnostics (VS Code reads those); in inline-hint mode value output is
  * published as LSP inlay hints, whose label itself can be hovered.
  */
-function buildDiagnostics(doc, run, inlineHints = false) {
-  const diagnostics = [];
-  const hints = [];
-  const lineDetails = new Map();
+export function buildDiagnostics(
+  doc: DiagnosticDocument,
+  run: DiagnosticRun,
+  inlineHints = false,
+): { diagnostics: LspDiagnostic[]; hints: InlayHint[]; lineDetails: Map<number, string> } {
+  const diagnostics: LspDiagnostic[] = [];
+  const hints: InlayHint[] = [];
+  const lineDetails = new Map<number, string>();
   const lineNumbers = Array.from(run.eventsByLine.keys()).sort((a, b) => a - b);
 
   for (const lineNumber of lineNumbers) {
@@ -184,5 +259,3 @@ function buildDiagnostics(doc, run, inlineHints = false) {
 
   return { diagnostics, hints, lineDetails };
 }
-
-module.exports = { buildDiagnostics };

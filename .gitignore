@@ -1,5 +1,6 @@
 target/
 extension.wasm
+dist/
 server/node_modules/
 server/dist/
 .DS_Store

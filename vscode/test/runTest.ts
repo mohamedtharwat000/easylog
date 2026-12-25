@@ -1,19 +1,18 @@
-"use strict";
-
 /**
  * Run the VS Code integration tests in an isolated VS Code profile.
  * Usage: npm run test:vscode
  * Set VSCODE_BIN to override the editor executable.
  */
 
-const { spawn } = require("node:child_process");
-const fs = require("node:fs");
-const os = require("node:os");
-const path = require("node:path");
+import { spawn } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 
 const root = path.resolve(__dirname, "..", "..");
 
-function vscodeBinary() {
+function vscodeBinary(): string {
   if (process.env.VSCODE_BIN) return process.env.VSCODE_BIN;
   if (process.platform === "darwin") {
     return "/Applications/Visual Studio Code.app/Contents/MacOS/Code";
@@ -24,7 +23,7 @@ function vscodeBinary() {
   return "code";
 }
 
-async function main() {
+async function main(): Promise<void> {
   const binary = vscodeBinary();
   if (path.isAbsolute(binary) && !fs.existsSync(binary)) {
     throw new Error(`VS Code executable not found: ${binary} (set VSCODE_BIN)`);
@@ -35,7 +34,7 @@ async function main() {
   const pauseDir = path.join(tempRoot, "paused");
   fs.mkdirSync(workspaceDir, { recursive: true });
 
-  const env = {
+  const env: NodeJS.ProcessEnv = {
     ...process.env,
     EASYLOG_TEST_WORKSPACE: workspaceDir,
     EASYLOG_TEST_PAUSE_DIR: pauseDir,
@@ -72,15 +71,15 @@ async function main() {
   }
 }
 
-function runVSCode(binary, args, env) {
+function runVSCode(binary: string, args: string[], env: NodeJS.ProcessEnv): Promise<number> {
   return new Promise((resolve, reject) => {
-    const child = spawn(binary, args, { env, stdio: "inherit" });
+    const child: ChildProcess = spawn(binary, args, { env, stdio: "inherit" });
     let settled = false;
     let timedOut = false;
-    let forceKill = null;
-    let hardStop = null;
+    let forceKill: NodeJS.Timeout | null = null;
+    let hardStop: NodeJS.Timeout | null = null;
 
-    function finish(error, code) {
+    function finish(error: Error | null, code?: number | null): void {
       if (settled) return;
       settled = true;
       clearTimeout(timeout);
@@ -109,7 +108,7 @@ function runVSCode(binary, args, env) {
   });
 }
 
-main().catch((error) => {
-  console.error(error.stack || error.message);
+main().catch((error: unknown) => {
+  console.error(error instanceof Error ? error.stack || error.message : String(error));
   process.exitCode = 1;
 });
