@@ -153,14 +153,16 @@ test("inlay-hint presentation exposes value output as hoverable hints with Markd
     assert.equal(hint.paddingLeft, true);
     assert.equal(hint.paddingRight, false);
     assert.equal(hint.tooltip.kind, "markdown");
-    assert.ok(hint.tooltip.value.startsWith(hint.label), "tooltip starts with inline preview");
+    assert.match(hint.tooltip.value, /^```(?:text|json|js)\n/);
+    assert.ok(
+      !hint.tooltip.value.startsWith(hint.label),
+      "tooltip does not repeat the inline preview",
+    );
   }
 
   const doubledHint = hints.find((item) => item.position.line === 2);
   assert.ok(doubledHint, "doubled hint is present");
-  assert.match(doubledHint.tooltip.value, /```json\n/);
-  assert.ok(doubledHint.tooltip.value.includes("doubled = [\n  2,\n  4,\n  6\n]"));
-  assert.ok(doubledHint.tooltip.value.includes("```"));
+  assert.equal(doubledHint.tooltip.value, "```json\ndoubled = [\n  2,\n  4,\n  6\n]\n```");
 
   // A range-limited request returns only hints in that line range.
   const scoped = await client.inlayHints(uri, {

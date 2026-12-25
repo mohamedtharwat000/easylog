@@ -1,4 +1,4 @@
-import { diagnosticMessage, dialogMarkdown } from "../../shared/dialog";
+import { diagnosticMessage, toMarkdownCodeBlock } from "../../shared/dialog";
 import type { DialogLanguage, DiagnosticMarkup } from "../../shared/dialog";
 import { capText, logPrefix } from "./format";
 
@@ -143,7 +143,9 @@ function buildInlayHint(
   return {
     position: { line: lineNumber, character: doc.lineLength(lineNumber) },
     label: previewLine,
-    tooltip: { kind: "markdown", value: dialogMarkdown(previewLine, detail, language) },
+    // The hint label is already the compact inline preview, so the dialog
+    // contains only the full, pretty-printed block to avoid showing it twice.
+    tooltip: { kind: "markdown", value: toMarkdownCodeBlock(detail, language) },
     paddingLeft: true,
     paddingRight: false,
   };

@@ -353,7 +353,7 @@ VS Code ──LSP──▶ VS Code adapter (vscode/) ──▶ LSP server (serve
 
 Both adapters speak the same LSP protocol to the same server. For every source line the server builds a compact preview and a fenced code block with the full, pretty-printed output. Error lines are always published as error diagnostics so they keep a red range and copy action; value-only lines are published according to the client:
 
-- **Zed:** the extension starts the server in inlay-hint mode. Value-only lines are LSP **inlay hints** with the preview as the label and the full Markdown dialog as the tooltip, because Zed only lets the pointer hover inlay hints — not inline diagnostic previews. Hovering the displayed hint after the line opens the rich popup. Error lines stay error diagnostics with **Copy Diagnostic**. Inlay hints and inline diagnostics must both be enabled in Zed settings.
+- **Zed:** the extension starts the server in inlay-hint mode. Value-only lines are LSP **inlay hints** with the preview as the label and the full Markdown dialog as the tooltip, because Zed only lets the pointer hover inlay hints — not inline diagnostic previews. The tooltip contains only the full highlighted block, so the preview is not repeated inside the dialog. Hovering the displayed hint after the line opens the rich popup. Error lines stay error diagnostics with **Copy Diagnostic**. Inlay hints and inline diagnostics must both be enabled in Zed settings.
 - **VS Code:** the adapter maps diagnostics to VS Code's Problems panel and error underlines, renders previews as inline after-line decorations, registers a hover provider for source lines, and adds a **Copy full output** command link. It spawns the shared server using VS Code's built-in Node/Electron runtime.
 
 Shared modules:
