@@ -50,6 +50,77 @@ async function openFile(name: string, content: string): Promise<vscode.TextDocum
   return document;
 }
 
+/**
+ * Ask the extension's hover provider for a line's rich Markdown dialog.
+ * Value lines are intentionally not published as diagnostics (VS Code's native
+ * marker hover would repeat them next to our dialog), so hover is the public
+ * surface used to observe live output.
+ */
+async function easylogHoverTexts(
+  document: vscode.TextDocument,
+  line: number,
+): Promise<string[]> {
+  const hovers = await vscode.commands.executeCommand<vscode.Hover[]>(
+    "vscode.executeHoverProvider",
+    document.uri,
+    new vscode.Position(line, 0),
+  );
+  return (hovers || [])
+    .flatMap((hover) => hover.contents)
+    .map((content) => (typeof content === "string" ? content : content.value))
+    .filter((text) => text.includes("**EasyLog**"));
+}
+
+function waitForOutput(
+  document: vscode.TextDocument,
+  line: number,
+  predicate: (texts: string[]) => boolean,
+  label: string,
+): Promise<string[]> {
+  return waitFor(label, async () => {
+    const texts = await easylogHoverTexts(document, line);
+    return predicate(texts) ? texts : null;
+  });
+}
+
+function waitForLineOutput(
+  document: vscode.TextDocument,
+  line: number,
+  text: string,
+  label: string,
+): Promise<string[]> {
+  return waitForOutput(
+    document,
+    line,
+    (texts) => texts.some((value) => value.includes(text)),
+    label,
+  );
+}
+
+async function waitForNoOutput(
+  document: vscode.TextDocument,
+  line: number,
+  label: string,
+): Promise<void> {
+  await waitFor(label, async () =>
+    (await easylogHoverTexts(document, line)).length === 0 ? true : null,
+  );
+}
+
+async function waitForCopiedOutput(
+  document: vscode.TextDocument,
+  line: number,
+  expected: string,
+  label: string,
+): Promise<void> {
+  await waitFor(label, async () => {
+    await vscode.env.clipboard.writeText("");
+    await vscode.commands.executeCommand("easylog.copyOutput", document.uri.toString(), line);
+    const copied = await vscode.env.clipboard.readText();
+    return copied === expected ? true : null;
+  });
+}
+
 async function testLiveOutputHoverAndCopy(): Promise<void> {
   const document = await openFile(
     "demo.ts",
@@ -61,65 +132,40 @@ async function testLiveOutputHoverAndCopy(): Promise<void> {
     ].join("\n"),
   );
 
-  const first = await waitForDiagnostics(
-    document.uri,
-    (diagnostics) => diagnostics.length === 2,
-    "two console-only diagnostics",
-  );
-  assert.equal(first[0].message, "doubled: [\n  2,\n  4,\n  6\n]");
-  assert.equal(first[1].message, "multi\nline");
-  for (const [index, diagnostic] of first.entries()) {
-    assert.equal(diagnostic.severity, vscode.DiagnosticSeverity.Hint);
-    assert.equal(diagnostic.code, "easylog-value");
-    const line = index + 1;
-    const lineLength = document.lineAt(line).text.length;
-    assert.equal(diagnostic.range.start.line, line);
-    assert.equal(diagnostic.range.end.line, line);
-    assert.equal(diagnostic.range.start.character, lineLength);
-    assert.equal(diagnostic.range.end.character, lineLength);
-  }
-
-  const structuredHovers = await vscode.commands.executeCommand<vscode.Hover[]>(
-    "vscode.executeHoverProvider",
-    document.uri,
-    new vscode.Position(1, 0),
-  );
-  const structuredTexts = (structuredHovers || [])
-    .flatMap((hover) => hover.contents)
-    .map((content) => (typeof content === "string" ? content : content.value));
-  assert.ok(
-    structuredTexts.some(
-      (text) =>
-        text.includes("**EasyLog** · line 2 · `[object String] · [object Array]`") &&
-        text.includes("```js\ndoubled: [\n  2,\n  4,\n  6\n]\n```") &&
-        text.includes("[Copy full output](command:easylog.copyOutput?"),
-    ),
-    `expected syntax-highlighted hover dialog, got: ${JSON.stringify(structuredTexts)}`,
+  await waitForOutput(
+    document,
+    1,
+    (texts) =>
+      texts.some(
+        (text) =>
+          text.includes("**EasyLog** · line 2 · `String · Array`") &&
+          text.includes("```js\ndoubled: [\n  2,\n  4,\n  6\n]\n```") &&
+          text.includes("[Copy full output](command:easylog.copyOutput?"),
+      ),
+    "structured hover dialog",
   );
 
-  const hovers = await vscode.commands.executeCommand<vscode.Hover[]>(
-    "vscode.executeHoverProvider",
-    document.uri,
-    new vscode.Position(2, 0),
-  );
-  const hoverTexts = (hovers || [])
-    .flatMap((hover) => hover.contents)
-    .map((content) => (typeof content === "string" ? content : content.value));
-  assert.ok(
-    hoverTexts.some(
-      (text) =>
-        text.includes("**EasyLog** · line 3 · `[object String]`") &&
-        text.includes("```text\nmulti\nline\n```") &&
-        text.includes("[Copy full output](command:easylog.copyOutput?"),
-    ),
-    `expected rich hover dialog, got: ${JSON.stringify(hoverTexts)}`,
+  await waitForOutput(
+    document,
+    2,
+    (texts) =>
+      texts.some(
+        (text) =>
+          text.includes("**EasyLog** · line 3 · `String`") &&
+          text.includes("```text\nmulti\nline\n```") &&
+          text.includes("[Copy full output](command:easylog.copyOutput?"),
+      ),
+    "rich hover dialog",
   );
 
-  await vscode.commands.executeCommand("easylog.copyOutput", document.uri.toString(), 1);
-  assert.equal(await vscode.env.clipboard.readText(), "doubled: [\n  2,\n  4,\n  6\n]");
+  assert.equal(
+    easylogDiagnostics(document.uri).length,
+    0,
+    "value output is not published as diagnostics, so VS Code does not repeat it",
+  );
 
-  await vscode.commands.executeCommand("easylog.copyOutput", document.uri.toString(), 2);
-  assert.equal(await vscode.env.clipboard.readText(), "multi\nline");
+  await waitForCopiedOutput(document, 1, "doubled: [\n  2,\n  4,\n  6\n]", "copy structured output");
+  await waitForCopiedOutput(document, 2, "multi\nline", "copy multi-line output");
 
   const editor = vscode.window.activeTextEditor;
   assert.ok(editor, "active editor is available");
@@ -127,12 +173,7 @@ async function testLiveOutputHoverAndCopy(): Promise<void> {
   await editor.edit((change) => {
     change.insert(new vscode.Position(3, 0), 'console.log("added", 42);\n');
   });
-  await waitForDiagnostics(
-    document.uri,
-    (diagnostics) =>
-      diagnostics.length === 3 && diagnostics.some((diagnostic) => diagnostic.message === "added 42"),
-    "live update after edit",
-  );
+  await waitForLineOutput(document, 3, "added 42", "live update after edit");
 }
 
 async function testRuntimeError(): Promise<void> {
@@ -143,11 +184,10 @@ async function testRuntimeError(): Promise<void> {
 
   const diagnostics = await waitForDiagnostics(
     document.uri,
-    (items) =>
-      items.some((diagnostic) => diagnostic.severity === vscode.DiagnosticSeverity.Error) &&
-      items.some((diagnostic) => diagnostic.message === "before"),
+    (items) => items.some((diagnostic) => diagnostic.severity === vscode.DiagnosticSeverity.Error),
     "runtime error diagnostic",
   );
+  assert.equal(diagnostics.length, 1, "only error diagnostics are published");
   const error = diagnostics.find((diagnostic) => diagnostic.severity === vscode.DiagnosticSeverity.Error);
   assert.ok(error, "error diagnostic is present");
   assert.equal(error.source, "EasyLog");
@@ -155,6 +195,16 @@ async function testRuntimeError(): Promise<void> {
   assert.equal(error.range.start.line, 1);
   assert.match(error.message, /Error: boom/);
   assert.match(error.message, /error\.ts/);
+
+  await waitForLineOutput(document, 0, "before", "console output before the error");
+  // Error lines are shown by VS Code's native marker hover (the diagnostic
+  // itself), so the extension hover provider stays out of the way.
+  assert.deepEqual(
+    await easylogHoverTexts(document, 1),
+    [],
+    "error line is not duplicated by a custom hover",
+  );
+  await waitForCopiedOutput(document, 1, error.message, "copy error output");
 }
 
 async function testAsyncOutput(): Promise<void> {
@@ -162,44 +212,31 @@ async function testAsyncOutput(): Promise<void> {
     "async.ts",
     'setTimeout(() => console.log("later", 42), 20);\n',
   );
-  const diagnostics = await waitForDiagnostics(
-    document.uri,
-    (items) => items.length === 1 && items[0].message === "later 42",
-    "async timer output",
-  );
-  assert.equal(diagnostics[0].severity, vscode.DiagnosticSeverity.Hint);
-  assert.equal(diagnostics[0].range.start.line, 0);
+  await waitForLineOutput(document, 0, "later 42", "async timer output");
+  assert.equal(easylogDiagnostics(document.uri).length, 0);
 }
 
 async function testStartStopCurrentFile(): Promise<void> {
   const document = await openFile("startstop.ts", 'console.log("start-stop-visible");\n');
-  await waitForDiagnostics(
-    document.uri,
-    (diagnostics) => diagnostics.some((diagnostic) => diagnostic.message === "start-stop-visible"),
-    "initial current-file output",
-  );
+  await waitForLineOutput(document, 0, "start-stop-visible", "initial current-file output");
 
   await vscode.commands.executeCommand("easylog.stopCurrentFile");
-  await waitForDiagnostics(document.uri, (diagnostics) => diagnostics.length === 0, "stop current file");
+  await waitForNoOutput(document, 0, "stop current file");
   assert.ok(fs.existsSync(pauseDir), "pause directory exists after stopping a file");
 
   // Repeating stop is idempotent.
   await vscode.commands.executeCommand("easylog.stopCurrentFile");
   await sleep(150);
-  assert.equal(easylogDiagnostics(document.uri).length, 0);
+  assert.equal((await easylogHoverTexts(document, 0)).length, 0);
 
   await vscode.commands.executeCommand("easylog.startCurrentFile");
-  await waitForDiagnostics(
-    document.uri,
-    (diagnostics) => diagnostics.some((diagnostic) => diagnostic.message === "start-stop-visible"),
-    "start current file",
-  );
+  await waitForLineOutput(document, 0, "start-stop-visible", "start current file");
 
   // Repeating start leaves the output in place.
   await vscode.commands.executeCommand("easylog.startCurrentFile");
   await sleep(150);
   assert.ok(
-    easylogDiagnostics(document.uri).some((diagnostic) => diagnostic.message === "start-stop-visible"),
+    (await easylogHoverTexts(document, 0)).some((text) => text.includes("start-stop-visible")),
   );
 }
 
@@ -207,62 +244,42 @@ async function testGlobalStartStopAndPerFileOverrides(): Promise<void> {
   const otherDoc = vscode.workspace.textDocuments.find((doc) => doc.uri.fsPath.endsWith("startstop.ts"));
   assert.ok(otherDoc, "startstop.ts is open");
   const globalDoc = await openFile("global.ts", 'console.log("global-visible");\n');
-  await waitForDiagnostics(
-    globalDoc.uri,
-    (diagnostics) => diagnostics.some((diagnostic) => diagnostic.message === "global-visible"),
-    "global file output",
-  );
+  await waitForLineOutput(globalDoc, 0, "global-visible", "global file output");
 
   await vscode.commands.executeCommand("easylog.stopGlobal");
-  await waitForDiagnostics(globalDoc.uri, (diagnostics) => diagnostics.length === 0, "stop globally");
-  await waitForDiagnostics(otherDoc.uri, (diagnostics) => diagnostics.length === 0, "clear other file globally");
+  await waitForNoOutput(globalDoc, 0, "stop globally");
+  await waitForNoOutput(otherDoc, 0, "clear other file globally");
   assert.ok(fs.existsSync(disabledFile), "global stopped marker exists");
 
   // Repeating stop-global is idempotent.
   await vscode.commands.executeCommand("easylog.stopGlobal");
   await sleep(150);
-  assert.equal(easylogDiagnostics(globalDoc.uri).length, 0);
-  assert.equal(easylogDiagnostics(otherDoc.uri).length, 0);
+  assert.equal((await easylogHoverTexts(globalDoc, 0)).length, 0);
+  assert.equal((await easylogHoverTexts(otherDoc, 0)).length, 0);
 
   // Starting the current file works even while globally stopped.
   await vscode.commands.executeCommand("easylog.startCurrentFile");
-  await waitForDiagnostics(
-    globalDoc.uri,
-    (diagnostics) => diagnostics.some((diagnostic) => diagnostic.message === "global-visible"),
-    "start current file while global is stopped",
-  );
+  await waitForLineOutput(globalDoc, 0, "global-visible", "start current file while global is stopped");
   await sleep(150);
-  assert.equal(easylogDiagnostics(otherDoc.uri).length, 0, "other file stays stopped");
+  assert.equal((await easylogHoverTexts(otherDoc, 0)).length, 0, "other file stays stopped");
   assert.ok(fs.existsSync(disabledFile), "global stop remains set under the file override");
 
   // Stop globally clears the override and clears all output.
   await vscode.commands.executeCommand("easylog.stopGlobal");
-  await waitForDiagnostics(globalDoc.uri, (diagnostics) => diagnostics.length === 0, "stop override globally");
+  await waitForNoOutput(globalDoc, 0, "stop override globally");
   assert.ok(!fs.existsSync(pauseDir), "stop-global clears per-file overrides");
 
   // Start globally runs every file and clears the global stop.
   await vscode.commands.executeCommand("easylog.startGlobal");
-  await waitForDiagnostics(
-    globalDoc.uri,
-    (diagnostics) => diagnostics.some((diagnostic) => diagnostic.message === "global-visible"),
-    "start globally restores current file",
-  );
-  await waitForDiagnostics(
-    otherDoc.uri,
-    (diagnostics) => diagnostics.some((diagnostic) => diagnostic.message === "start-stop-visible"),
-    "start globally restores the other file",
-  );
+  await waitForLineOutput(globalDoc, 0, "global-visible", "start globally restores current file");
+  await waitForLineOutput(otherDoc, 0, "start-stop-visible", "start globally restores the other file");
   assert.ok(!fs.existsSync(disabledFile), "global stopped marker removed");
 
   // A per-file stop does not lock the file out of the next start-global.
   await vscode.commands.executeCommand("easylog.stopCurrentFile");
-  await waitForDiagnostics(globalDoc.uri, (diagnostics) => diagnostics.length === 0, "stop current before start-global");
+  await waitForNoOutput(globalDoc, 0, "stop current before start-global");
   await vscode.commands.executeCommand("easylog.startGlobal");
-  await waitForDiagnostics(
-    globalDoc.uri,
-    (diagnostics) => diagnostics.some((diagnostic) => diagnostic.message === "global-visible"),
-    "start-global clears per-file stop",
-  );
+  await waitForLineOutput(globalDoc, 0, "global-visible", "start-global clears per-file stop");
   assert.ok(!fs.existsSync(pauseDir), "start-global clears per-file overrides");
 }
 
@@ -271,42 +288,17 @@ async function testConfigurationChange(): Promise<void> {
     "config.ts",
     ["const secret = 7;", 'console.log("visible", secret);', ""].join("\n"),
   );
-  await waitForDiagnostics(
-    document.uri,
-    (diagnostics) =>
-      diagnostics.length === 1 && diagnostics[0].message === "visible 7",
-    "console-only default",
-  );
+  await waitForLineOutput(document, 1, "visible 7", "console-only default");
+  assert.equal((await easylogHoverTexts(document, 0)).length, 0, "no probe by default");
 
   const config = vscode.workspace.getConfiguration("easylog");
   await config.update("showValues", true, vscode.ConfigurationTarget.Global);
-  await waitForDiagnostics(
-    document.uri,
-    (diagnostics) =>
-      diagnostics.length === 2 && diagnostics.some((diagnostic) => diagnostic.message === "secret = 7"),
-    "showValues enabled at runtime",
-  );
+  await waitForLineOutput(document, 0, "secret = 7", "showValues enabled at runtime");
+  await waitForLineOutput(document, 1, "visible 7", "console output after enabling showValues");
 
   await config.update("showValues", false, vscode.ConfigurationTarget.Global);
-  await waitForDiagnostics(
-    document.uri,
-    (diagnostics) => diagnostics.length === 1 && diagnostics[0].message === "visible 7",
-    "showValues disabled at runtime",
-  );
-}
-
-async function pythonHoverTexts(
-  document: vscode.TextDocument,
-  line: number,
-): Promise<string[]> {
-  const hovers = await vscode.commands.executeCommand<vscode.Hover[]>(
-    "vscode.executeHoverProvider",
-    document.uri,
-    new vscode.Position(line, 0),
-  );
-  return (hovers || [])
-    .flatMap((hover) => hover.contents)
-    .map((content) => (typeof content === "string" ? content : content.value));
+  await waitForNoOutput(document, 0, "showValues disabled at runtime");
+  await waitForLineOutput(document, 1, "visible 7", "console output after disabling showValues");
 }
 
 async function testPythonLiveOutputHoverAndCopy(): Promise<void> {
@@ -315,48 +307,34 @@ async function testPythonLiveOutputHoverAndCopy(): Promise<void> {
     ['name = "Ada"', 'print("hello", name)', 'print({"ok": True})', ""].join("\n"),
   );
 
-  const diagnostics = await waitForDiagnostics(
-    document.uri,
-    (items) => items.length === 2,
-    "two Python console diagnostics",
-  );
-  assert.equal(diagnostics[0].message, "hello Ada");
-  assert.equal(diagnostics[1].message, '{\n  "ok": true\n}');
-  for (const [index, diagnostic] of diagnostics.entries()) {
-    assert.equal(diagnostic.severity, vscode.DiagnosticSeverity.Hint);
-    assert.equal(diagnostic.code, "easylog-value");
-    const line = index + 1;
-    const lineLength = document.lineAt(line).text.length;
-    assert.equal(diagnostic.range.start.line, line);
-    assert.equal(diagnostic.range.end.line, line);
-    assert.equal(diagnostic.range.start.character, lineLength);
-    assert.equal(diagnostic.range.end.character, lineLength);
-  }
-
-  const printed = await pythonHoverTexts(document, 1);
-  assert.ok(
-    printed.some(
-      (text) =>
-        text.includes("**EasyLog** · line 2 · `str`") &&
-        text.includes("```python\nhello Ada\n```") &&
-        text.includes("[Copy full output](command:easylog.copyOutput?"),
-    ),
-    `expected Python hover dialog, got: ${JSON.stringify(printed)}`,
+  await waitForOutput(
+    document,
+    1,
+    (texts) =>
+      texts.some(
+        (text) =>
+          text.includes("**EasyLog** · line 2 · `str`") &&
+          text.includes("```python\nhello Ada\n```") &&
+          text.includes("[Copy full output](command:easylog.copyOutput?"),
+      ),
+    "Python hover dialog",
   );
 
-  const structured = await pythonHoverTexts(document, 2);
-  assert.ok(
-    structured.some(
-      (text) =>
-        text.includes("**EasyLog** · line 3 · `dict`") &&
-        text.includes('```json\n{\n  "ok": true\n}\n```') &&
-        text.includes("[Copy full output](command:easylog.copyOutput?"),
-    ),
-    `expected Python JSON hover dialog, got: ${JSON.stringify(structured)}`,
+  await waitForOutput(
+    document,
+    2,
+    (texts) =>
+      texts.some(
+        (text) =>
+          text.includes("**EasyLog** · line 3 · `dict`") &&
+          text.includes('```json\n{\n  "ok": true\n}\n```') &&
+          text.includes("[Copy full output](command:easylog.copyOutput?"),
+      ),
+    "Python JSON hover dialog",
   );
+  assert.equal(easylogDiagnostics(document.uri).length, 0);
 
-  await vscode.commands.executeCommand("easylog.copyOutput", document.uri.toString(), 1);
-  assert.equal(await vscode.env.clipboard.readText(), "hello Ada");
+  await waitForCopiedOutput(document, 1, "hello Ada", "copy Python output");
 }
 
 async function testPythonRuntimeError(): Promise<void> {
@@ -367,65 +345,49 @@ async function testPythonRuntimeError(): Promise<void> {
 
   const diagnostics = await waitForDiagnostics(
     document.uri,
-    (items) =>
-      items.some((diagnostic) => diagnostic.severity === vscode.DiagnosticSeverity.Error) &&
-      items.some((diagnostic) => diagnostic.message === "before"),
+    (items) => items.some((diagnostic) => diagnostic.severity === vscode.DiagnosticSeverity.Error),
     "Python runtime error diagnostic",
   );
-  const error = diagnostics.find(
-    (diagnostic) => diagnostic.severity === vscode.DiagnosticSeverity.Error,
-  );
-  assert.ok(error, "Python error diagnostic is present");
+  assert.equal(diagnostics.length, 1, "only the Python error diagnostic is published");
+  const error = diagnostics[0];
   assert.equal(error.source, "EasyLog");
   assert.equal(error.code, "easylog-error");
   assert.equal(error.range.start.line, 1);
   assert.match(error.message, /RuntimeError: python boom/);
   assert.match(error.message, /py-error\.py/);
+
+  await waitForLineOutput(document, 0, "before", "Python console output before the error");
+  assert.deepEqual(
+    await easylogHoverTexts(document, 1),
+    [],
+    "Python error line is not duplicated by a custom hover",
+  );
 }
 
 async function testPythonShowValues(): Promise<void> {
   const document = await openFile("py-values.py", "secret = 7\nprint('visible')\n");
-  await waitForDiagnostics(
-    document.uri,
-    (diagnostics) => diagnostics.length === 1 && diagnostics[0].message === "visible",
-    "Python console-only default",
-  );
+  await waitForLineOutput(document, 1, "visible", "Python console-only default");
+  assert.equal((await easylogHoverTexts(document, 0)).length, 0, "no probe by default");
 
   const config = vscode.workspace.getConfiguration("easylog");
   await config.update("showValues", true, vscode.ConfigurationTarget.Global);
-  await waitForDiagnostics(
-    document.uri,
-    (diagnostics) =>
-      diagnostics.length === 2 &&
-      diagnostics.some((diagnostic) => diagnostic.message === "secret = 7"),
-    "Python showValues enabled at runtime",
-  );
+  await waitForLineOutput(document, 0, "secret = 7", "Python showValues enabled at runtime");
+  await waitForLineOutput(document, 1, "visible", "Python console output after enabling showValues");
 
   await config.update("showValues", false, vscode.ConfigurationTarget.Global);
-  await waitForDiagnostics(
-    document.uri,
-    (diagnostics) => diagnostics.length === 1 && diagnostics[0].message === "visible",
-    "Python showValues disabled at runtime",
-  );
+  await waitForNoOutput(document, 0, "Python showValues disabled at runtime");
+  await waitForLineOutput(document, 1, "visible", "Python console output after disabling showValues");
 }
 
 async function testPythonStartStopCurrentFile(): Promise<void> {
   const document = await openFile("py-startstop.py", 'print("python start-stop")\n');
-  await waitForDiagnostics(
-    document.uri,
-    (diagnostics) => diagnostics.some((diagnostic) => diagnostic.message === "python start-stop"),
-    "initial Python output",
-  );
+  await waitForLineOutput(document, 0, "python start-stop", "initial Python output");
 
   await vscode.commands.executeCommand("easylog.stopCurrentFile");
-  await waitForDiagnostics(document.uri, (diagnostics) => diagnostics.length === 0, "stop Python file");
+  await waitForNoOutput(document, 0, "stop Python file");
 
   await vscode.commands.executeCommand("easylog.startCurrentFile");
-  await waitForDiagnostics(
-    document.uri,
-    (diagnostics) => diagnostics.some((diagnostic) => diagnostic.message === "python start-stop"),
-    "restart Python file",
-  );
+  await waitForLineOutput(document, 0, "python start-stop", "restart Python file");
 }
 
 export async function run(): Promise<void> {

@@ -154,8 +154,8 @@ test("inlay-hint presentation exposes value output as hoverable hints with Markd
     assert.equal(hint.paddingRight, false);
     assert.equal(hint.tooltip.kind, "markdown");
     assert.ok(
-      hint.tooltip.value.startsWith("**EasyLog** · `[object "),
-      "tooltip header shows Object.prototype.toString type",
+      hint.tooltip.value.startsWith("**EasyLog** · `") && !hint.tooltip.value.includes("[object "),
+      "tooltip header shows the Object.prototype.toString type name",
     );
     assert.ok(
       !hint.tooltip.value.includes(`\`${hint.label}\``),
@@ -164,10 +164,10 @@ test("inlay-hint presentation exposes value output as hoverable hints with Markd
   }
 
   const types = [
-    "[object Number]",
-    "[object String] · [object Number]",
-    "[object Array]",
-    "[object String] · [object Array]",
+    "Number",
+    "String · Number",
+    "Array",
+    "String · Array",
   ];
   for (let line = 0; line < 4; line += 1) {
     const hint = hints.find((item) => item.position.line === line);
@@ -182,7 +182,7 @@ test("inlay-hint presentation exposes value output as hoverable hints with Markd
   assert.ok(doubledHint, "doubled hint is present");
   assert.equal(
     doubledHint.tooltip.value,
-    "**EasyLog** · `[object Array]`\n\n```json\ndoubled = [\n  2,\n  4,\n  6\n]\n```",
+    "**EasyLog** · `Array`\n\n```json\ndoubled = [\n  2,\n  4,\n  6\n]\n```",
   );
 
   // A range-limited request returns only hints in that line range.
@@ -287,11 +287,11 @@ test("dialog headers report Object.prototype.toString types for logged values", 
   const uri = client.didOpen(file, source);
 
   const snapshot = await client.waitForDiagnostics(uri, (diags) => diags.length === 5);
-  assert.equal(requireDiagnostic(snapshot, 0).data?.dataType, "[object Array]");
-  assert.equal(requireDiagnostic(snapshot, 1).data?.dataType, "[object Map]");
-  assert.equal(requireDiagnostic(snapshot, 2).data?.dataType, "[object Date]");
-  assert.equal(requireDiagnostic(snapshot, 3).data?.dataType, "[object Null] · [object BigInt]");
-  assert.equal(requireDiagnostic(snapshot, 5).data?.dataType, "[object Custom]");
+  assert.equal(requireDiagnostic(snapshot, 0).data?.dataType, "Array");
+  assert.equal(requireDiagnostic(snapshot, 1).data?.dataType, "Map");
+  assert.equal(requireDiagnostic(snapshot, 2).data?.dataType, "Date");
+  assert.equal(requireDiagnostic(snapshot, 3).data?.dataType, "Null · BigInt");
+  assert.equal(requireDiagnostic(snapshot, 5).data?.dataType, "Custom");
 });
 
 test("defaults to console-only output and can opt into value probes", async (t) => {

@@ -108,7 +108,12 @@ function convertDiagnostics(
     if (typeof diagnostic.code === "string" || typeof diagnostic.code === "number") {
       converted.code = diagnostic.code;
     }
-    diagnostics.push(converted);
+    // Value-only lines arrive as Hint diagnostics, but VS Code renders every
+    // published diagnostic as a native marker hover on top of our own hover
+    // dialog, which showed each logged value twice. Publish only real
+    // diagnostics (errors, warnings, info) and keep Hint lines solely in the
+    // inline preview + hover provider + copy command.
+    if (severity !== vscode.DiagnosticSeverity.Hint) diagnostics.push(converted);
 
     const line = range.start.line;
     const existing = lines.get(line);
@@ -209,7 +214,11 @@ export class EasyLogView {
   hover(uriString: string, line: number): vscode.Hover | null {
     if (this.disposed) return null;
     const entry = this.linesByUri.get(uriString)?.get(line);
-    if (!entry) return null;
+    // Error lines are published as VS Code diagnostics, whose native marker
+    // hover already shows the full error text. Returning a custom hover for
+    // the same line would render the error twice, so leave errors to VS Code
+    // (copying is available through the Quick Fix code action / copy command).
+    if (!entry || entry.isError) return null;
 
     const args = encodeURIComponent(JSON.stringify([uriString, line]));
     const markdown = new vscode.MarkdownString(

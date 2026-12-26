@@ -261,6 +261,34 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.languages.registerHoverProvider(LANGUAGE_SELECTOR, {
       provideHover: (document, position) => view.hover(document.uri.toString(), position.line),
     }),
+    vscode.languages.registerCodeActionsProvider(LANGUAGE_SELECTOR, {
+      provideCodeActions: (document, _range, context) => {
+        const actions: vscode.CodeAction[] = [];
+        const seen = new Set<number>();
+        for (const diagnostic of context.diagnostics) {
+          if (
+            diagnostic.source !== "EasyLog" ||
+            diagnostic.severity !== vscode.DiagnosticSeverity.Error
+          ) {
+            continue;
+          }
+          const line = diagnostic.range.start.line;
+          if (seen.has(line)) continue;
+          seen.add(line);
+          const action = new vscode.CodeAction(
+            "EasyLog: Copy full output",
+            vscode.CodeActionKind.QuickFix,
+          );
+          action.command = {
+            command: COPY_COMMAND,
+            title: "Copy full output",
+            arguments: [document.uri.toString(), line],
+          };
+          actions.push(action);
+        }
+        return actions;
+      },
+    }),
     vscode.workspace.onDidOpenTextDocument((document) => {
       if (isSupportedDocument(document)) withClient((active) => sendOpen(active, document));
     }),

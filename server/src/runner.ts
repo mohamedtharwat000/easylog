@@ -540,11 +540,19 @@ function reportError(run: Run, error: unknown): void {
   });
 }
 
+/**
+ * Value type for dialog headers, e.g. `Number`, `Array`, `Map`, or a custom
+ * `Symbol.toStringTag` like `Custom`. Uses `Object.prototype.toString` so
+ * every JavaScript value (primitives, null/undefined, built-ins, and tagged
+ * objects) is classified without relying on `typeof` or constructor quirks.
+ */
 function valueTypeOf(value: unknown): string {
   try {
-    return Object.prototype.toString.call(value);
+    const tag = Object.prototype.toString.call(value);
+    if (tag.startsWith("[object ") && tag.endsWith("]")) return tag.slice(8, -1);
+    return tag;
   } catch {
-    return "[object Unknown]";
+    return "Unknown";
   }
 }
 
