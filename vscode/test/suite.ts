@@ -295,6 +295,139 @@ async function testConfigurationChange(): Promise<void> {
   );
 }
 
+async function pythonHoverTexts(
+  document: vscode.TextDocument,
+  line: number,
+): Promise<string[]> {
+  const hovers = await vscode.commands.executeCommand<vscode.Hover[]>(
+    "vscode.executeHoverProvider",
+    document.uri,
+    new vscode.Position(line, 0),
+  );
+  return (hovers || [])
+    .flatMap((hover) => hover.contents)
+    .map((content) => (typeof content === "string" ? content : content.value));
+}
+
+async function testPythonLiveOutputHoverAndCopy(): Promise<void> {
+  const document = await openFile(
+    "demo.py",
+    ['name = "Ada"', 'print("hello", name)', 'print({"ok": True})', ""].join("\n"),
+  );
+
+  const diagnostics = await waitForDiagnostics(
+    document.uri,
+    (items) => items.length === 2,
+    "two Python console diagnostics",
+  );
+  assert.equal(diagnostics[0].message, "hello Ada");
+  assert.equal(diagnostics[1].message, '{\n  "ok": true\n}');
+  for (const [index, diagnostic] of diagnostics.entries()) {
+    assert.equal(diagnostic.severity, vscode.DiagnosticSeverity.Hint);
+    assert.equal(diagnostic.code, "easylog-value");
+    const line = index + 1;
+    const lineLength = document.lineAt(line).text.length;
+    assert.equal(diagnostic.range.start.line, line);
+    assert.equal(diagnostic.range.end.line, line);
+    assert.equal(diagnostic.range.start.character, lineLength);
+    assert.equal(diagnostic.range.end.character, lineLength);
+  }
+
+  const printed = await pythonHoverTexts(document, 1);
+  assert.ok(
+    printed.some(
+      (text) =>
+        text.includes("**EasyLog** · line 2 · `str`") &&
+        text.includes("```python\nhello Ada\n```") &&
+        text.includes("[Copy full output](command:easylog.copyOutput?"),
+    ),
+    `expected Python hover dialog, got: ${JSON.stringify(printed)}`,
+  );
+
+  const structured = await pythonHoverTexts(document, 2);
+  assert.ok(
+    structured.some(
+      (text) =>
+        text.includes("**EasyLog** · line 3 · `dict`") &&
+        text.includes('```json\n{\n  "ok": true\n}\n```') &&
+        text.includes("[Copy full output](command:easylog.copyOutput?"),
+    ),
+    `expected Python JSON hover dialog, got: ${JSON.stringify(structured)}`,
+  );
+
+  await vscode.commands.executeCommand("easylog.copyOutput", document.uri.toString(), 1);
+  assert.equal(await vscode.env.clipboard.readText(), "hello Ada");
+}
+
+async function testPythonRuntimeError(): Promise<void> {
+  const document = await openFile(
+    "py-error.py",
+    ['print("before")', 'raise RuntimeError("python boom")', ""].join("\n"),
+  );
+
+  const diagnostics = await waitForDiagnostics(
+    document.uri,
+    (items) =>
+      items.some((diagnostic) => diagnostic.severity === vscode.DiagnosticSeverity.Error) &&
+      items.some((diagnostic) => diagnostic.message === "before"),
+    "Python runtime error diagnostic",
+  );
+  const error = diagnostics.find(
+    (diagnostic) => diagnostic.severity === vscode.DiagnosticSeverity.Error,
+  );
+  assert.ok(error, "Python error diagnostic is present");
+  assert.equal(error.source, "EasyLog");
+  assert.equal(error.code, "easylog-error");
+  assert.equal(error.range.start.line, 1);
+  assert.match(error.message, /RuntimeError: python boom/);
+  assert.match(error.message, /py-error\.py/);
+}
+
+async function testPythonShowValues(): Promise<void> {
+  const document = await openFile("py-values.py", "secret = 7\nprint('visible')\n");
+  await waitForDiagnostics(
+    document.uri,
+    (diagnostics) => diagnostics.length === 1 && diagnostics[0].message === "visible",
+    "Python console-only default",
+  );
+
+  const config = vscode.workspace.getConfiguration("easylog");
+  await config.update("showValues", true, vscode.ConfigurationTarget.Global);
+  await waitForDiagnostics(
+    document.uri,
+    (diagnostics) =>
+      diagnostics.length === 2 &&
+      diagnostics.some((diagnostic) => diagnostic.message === "secret = 7"),
+    "Python showValues enabled at runtime",
+  );
+
+  await config.update("showValues", false, vscode.ConfigurationTarget.Global);
+  await waitForDiagnostics(
+    document.uri,
+    (diagnostics) => diagnostics.length === 1 && diagnostics[0].message === "visible",
+    "Python showValues disabled at runtime",
+  );
+}
+
+async function testPythonStartStopCurrentFile(): Promise<void> {
+  const document = await openFile("py-startstop.py", 'print("python start-stop")\n');
+  await waitForDiagnostics(
+    document.uri,
+    (diagnostics) => diagnostics.some((diagnostic) => diagnostic.message === "python start-stop"),
+    "initial Python output",
+  );
+
+  await vscode.commands.executeCommand("easylog.stopCurrentFile");
+  await waitForDiagnostics(document.uri, (diagnostics) => diagnostics.length === 0, "stop Python file");
+
+  await vscode.commands.executeCommand("easylog.startCurrentFile");
+  await waitForDiagnostics(
+    document.uri,
+    (diagnostics) => diagnostics.some((diagnostic) => diagnostic.message === "python start-stop"),
+    "restart Python file",
+  );
+}
+
 export async function run(): Promise<void> {
   if (!workspaceDir || !pauseDir) {
     throw new Error("Missing EASYLOG_TEST_WORKSPACE or EASYLOG_TEST_PAUSE_DIR");
@@ -315,6 +448,10 @@ export async function run(): Promise<void> {
     testStartStopCurrentFile,
     testGlobalStartStopAndPerFileOverrides,
     testConfigurationChange,
+    testPythonLiveOutputHoverAndCopy,
+    testPythonRuntimeError,
+    testPythonShowValues,
+    testPythonStartStopCurrentFile,
   ];
   for (const test of tests) {
     console.log(`EasyLog VS Code test: ${test.name}`);

@@ -98,6 +98,9 @@ export function languageIdFor(filePath: string): string {
       return "typescriptreact";
     case ".jsx":
       return "javascriptreact";
+    case ".py":
+    case ".pyw":
+      return "python";
     default:
       return "javascript";
   }

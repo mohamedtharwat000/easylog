@@ -1,20 +1,10 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { extensionForLanguageId } from "./languages";
+
 export function languageExtension(languageId: unknown): string {
-  switch (String(languageId || "").toLowerCase()) {
-    case "typescript":
-      return ".ts";
-    case "typescriptreact":
-    case "tsx":
-      return ".tsx";
-    case "javascriptreact":
-    case "jsx":
-      return ".jsx";
-    case "javascript":
-    default:
-      return ".js";
-  }
+  return extensionForLanguageId(languageId);
 }
 
 /** Filesystem path used for real files and a stable virtual path otherwise. */

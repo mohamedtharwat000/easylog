@@ -4,6 +4,10 @@ import path from "node:path";
 import * as vscode from "vscode";
 
 import { resolveDocumentPath } from "../shared/document";
+import {
+  supportedLanguageDisplayList,
+  supportedLanguageIds,
+} from "../shared/languages";
 import { createPauseStore } from "../shared/pause";
 import { LspClient } from "./lsp-client";
 import type { LspExitInfo } from "./lsp-client";
@@ -12,7 +16,7 @@ import { COPY_COMMAND, EasyLogView } from "./view";
 const SERVER_PATH = path.join(__dirname, "..", "server", "dist", "easylog-server.cjs");
 const RESTART_DELAY_MS = 1000;
 
-const LANGUAGE_IDS = new Set(["javascript", "typescript", "javascriptreact", "typescriptreact"]);
+const LANGUAGE_IDS = new Set(supportedLanguageIds());
 const LANGUAGE_SELECTOR = Array.from(LANGUAGE_IDS, (language) => ({ language }));
 
 const SETTING_KEYS = [
@@ -207,7 +211,7 @@ export function activate(context: vscode.ExtensionContext): void {
   function currentFilename(): string | null {
     const editor = vscode.window.activeTextEditor;
     if (!editor || !isSupportedDocument(editor.document)) {
-      vscode.window.showWarningMessage("Open a JavaScript or TypeScript file first.");
+      vscode.window.showWarningMessage(`Open a ${supportedLanguageDisplayList()} file first.`);
       return null;
     }
     return resolveDocumentPath(editor.document.uri.toString(), editor.document.languageId, rootDir);

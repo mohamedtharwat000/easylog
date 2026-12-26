@@ -1,6 +1,15 @@
-const CODE_LANGUAGES = new Set(["text", "json", "js"]);
+export type DialogLanguage = "text" | "json" | "js" | "python";
 
-export type DialogLanguage = "text" | "json" | "js";
+const CODE_LANGUAGES = new Set<DialogLanguage>(["text", "json", "js", "python"]);
+
+// When events with different fence languages share a line, the richest
+// language wins so the dialog still syntax-highlights meaningfully.
+const LANGUAGE_PRIORITY: Record<DialogLanguage, number> = {
+  text: 0,
+  json: 1,
+  python: 2,
+  js: 3,
+};
 
 export interface DiagnosticMarkup {
   kind: "markdown";
@@ -19,7 +28,7 @@ export interface HoverAction {
 }
 
 function normalizeLanguage(language: unknown): DialogLanguage {
-  return typeof language === "string" && CODE_LANGUAGES.has(language)
+  return typeof language === "string" && CODE_LANGUAGES.has(language as DialogLanguage)
     ? (language as DialogLanguage)
     : "text";
 }
@@ -125,9 +134,7 @@ export function parseDiagnosticMessage(message: unknown): ParsedDiagnosticMessag
 export function mergeLanguage(first: unknown, second: unknown): DialogLanguage {
   const a = normalizeLanguage(first);
   const b = normalizeLanguage(second);
-  if (a === "js" || b === "js") return "js";
-  if (a === "json" || b === "json") return "json";
-  return "text";
+  return LANGUAGE_PRIORITY[a] >= LANGUAGE_PRIORITY[b] ? a : b;
 }
 
 export function hoverMarkdown(

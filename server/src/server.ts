@@ -28,8 +28,12 @@ import type {
   LspPosition,
 } from "./diagnostics";
 import { formatDuration } from "./format";
+import { RUNNER_PATH } from "./languages/javascript";
+import { createDefaultLanguageRegistry } from "./languages";
+import type { LanguageAdapter } from "./languages/types";
+import type { LanguageRegistry } from "./languages/registry";
 import { debugLog, log } from "./logging";
-import { RUNNER_PATH, RunnerClient } from "./runner-client";
+import type { RunnerClient } from "./runner-client";
 
 const SERVER_NAME = "easylog";
 const SERVER_VERSION = "0.1.0";
@@ -68,7 +72,7 @@ function errorMessage(error: unknown): string {
     : String(error);
 }
 
-function errorStack(error: unknown): string {
+export function errorStack(error: unknown): string {
   if (error && typeof error === "object" && "stack" in error) {
     return String((error as { stack?: unknown }).stack);
   }
@@ -261,6 +265,8 @@ export class Document {
   uri: string;
   version: number;
   filename: string;
+  languageId: string;
+  adapter: LanguageAdapter | null;
   timer: NodeJS.Timeout | null;
   run: Run | null;
   lineDetails: Map<number, string>;
@@ -282,7 +288,9 @@ export class Document {
     this.server = server;
     this.uri = uri;
     this.version = Number.isFinite(version) ? version : 0;
+    this.languageId = languageId;
     this.filename = resolveDocumentPath(uri, languageId, server.workspaceRoot);
+    this.adapter = server.adapterFor(this);
     this.timer = null;
     this.run = null;
     this.lineDetails = new Map();
@@ -384,6 +392,7 @@ export class EasyLogServer {
   docs: Map<string, Document>;
   config: ServerConfig;
   workspaceRoot: string;
+  languages: LanguageRegistry;
   runSeq: number;
   activitySeq: number;
   refreshSeq: number;
@@ -391,10 +400,11 @@ export class EasyLogServer {
   globalDisabled: boolean;
   pauseTimer: NodeJS.Timeout | null;
 
-  constructor(connection: LspConnection) {
+  constructor(connection: LspConnection, languages: LanguageRegistry = createDefaultLanguageRegistry()) {
     this.conn = connection;
     this.docs = new Map();
     this.config = { ...DEFAULT_CONFIG };
+    this.languages = languages;
     this.workspaceRoot = process.cwd();
     this.runSeq = 0;
     this.activitySeq = 0;
@@ -472,16 +482,27 @@ export class EasyLogServer {
     return process.cwd();
   }
 
-  shouldSkip(doc: Document): string | null {
-    const lower = doc.filename.toLowerCase();
-    if (/\.d\.[cm]?ts$/.test(lower)) return "declaration files are not evaluated";
-    if (
-      lower.includes("/node_modules/") ||
-      lower.includes("\\node_modules\\") ||
-      lower.endsWith("/node_modules")
-    ) {
-      return "files inside node_modules are not evaluated";
+  /**
+   * Resolve the injected language adapter for a document. Real files may fall
+   * back to their extension; untitled documents are identified by language id
+   * alone so their synthetic filename cannot select the wrong adapter.
+   */
+  adapterFor(doc: { uri: string; languageId: string; filename: string }): LanguageAdapter | null {
+    if (doc.uri.startsWith("file:")) {
+      return this.languages.forDocument(doc.languageId, doc.filename);
     }
+    return this.languages.forLanguageId(doc.languageId);
+  }
+
+  shouldSkip(doc: Document): string | null {
+    const adapter = doc.adapter;
+    if (!adapter) return "language is not supported";
+    const languageReason = adapter.skipReason({
+      filename: doc.filename,
+      languageId: doc.languageId,
+      text: doc.text,
+    });
+    if (languageReason) return languageReason;
     if (Buffer.byteLength(doc.text, "utf8") > this.config.maxFileSizeBytes) {
       return `file is larger than ${this.config.maxFileSizeBytes} bytes`;
     }
@@ -572,7 +593,8 @@ export class EasyLogServer {
     if (this.reconcilePaused(doc)) return;
 
     const skipReason = this.shouldSkip(doc);
-    if (skipReason) {
+    const adapter = doc.adapter;
+    if (skipReason || !adapter) {
       this.stopDoc(doc);
       return;
     }
@@ -580,7 +602,7 @@ export class EasyLogServer {
     this.touchDoc(doc);
     if (!doc.runner) {
       this.ensureRunnerCapacity(doc);
-      doc.runner = new RunnerClient(this, doc);
+      doc.runner = adapter.createRunner(this, doc);
     }
 
     if (doc.run) doc.run.stale = true;
@@ -601,13 +623,16 @@ export class EasyLogServer {
     this.requestInlayHintRefresh();
 
     debugLog(`run start ${path.basename(doc.filename)} v${run.version} (run ${run.id})`);
-    doc.runner.startRun(run, {
-      id: run.id,
-      code: doc.text,
-      filename: doc.filename,
-      showValues: this.config.showValues,
-      asyncTimeoutMs: this.config.timeoutMs,
-    });
+    doc.runner.startRun(
+      run,
+      adapter.createRunMessage({
+        id: run.id,
+        code: doc.text,
+        filename: doc.filename,
+        showValues: this.config.showValues,
+        timeoutMs: this.config.timeoutMs,
+      }),
+    );
   }
 
   onRunEvents(run: Run, events: unknown): void {
@@ -774,7 +799,10 @@ export class EasyLogServer {
     }
     this.workspaceRoot = workspaceRootFromInitialize(record);
 
-    log(`initialized (root ${this.workspaceRoot}, config ${JSON.stringify(this.config)}, runner ${RUNNER_PATH})`);
+    log(
+      `initialized (root ${this.workspaceRoot}, config ${JSON.stringify(this.config)}, ` +
+        `languages ${this.languages.all().map((adapter) => adapter.id).join(", ")}, runner ${RUNNER_PATH})`,
+    );
 
     const capabilities: Record<string, unknown> = {
       textDocumentSync: {
@@ -879,47 +907,5 @@ export class EasyLogServer {
     this.docs.clear();
   }
 }
-
-// ---------------------------------------------------------------------------
-// Process entry point
-// ---------------------------------------------------------------------------
-
-const connection = new LspConnection(process.stdin, process.stdout);
-const server = new EasyLogServer(connection);
-
-function shutdown(): void {
-  server.disposeAll();
-}
-
-process.on("uncaughtException", (error) => {
-  log("uncaught exception:", errorStack(error));
-});
-
-process.on("unhandledRejection", (reason) => {
-  log("unhandled rejection:", errorStack(reason));
-});
-
-process.on("SIGTERM", () => {
-  shutdown();
-  process.exit(0);
-});
-
-process.on("SIGINT", () => {
-  shutdown();
-  process.exit(0);
-});
-
-process.stdin.on("end", () => {
-  shutdown();
-  // Give any final stdout writes a chance to flush.
-  setTimeout(() => process.exit(0), 10);
-});
-
-process.on("exit", () => {
-  shutdown();
-});
-
-log(`server starting (node ${process.version}, runner ${RUNNER_PATH})`);
-debugLog(`server starting pid ${process.pid} (node ${process.version}, runner ${RUNNER_PATH})`);
 
 export { buildDiagnostics };

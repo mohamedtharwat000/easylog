@@ -1,6 +1,6 @@
 # EasyLog
 
-A live JavaScript / TypeScript scratchpad for [Zed](https://zed.dev) and [VS Code](https://code.visualstudio.com): run your file as you type and see `console` output inline. It is **console-only by default** — you choose what to display by logging it — with optional automatic value probes.
+A live JavaScript / TypeScript / Python scratchpad for [Zed](https://zed.dev) and [VS Code](https://code.visualstudio.com): run your file as you type and see console output inline. It is **console-only by default** — you choose what to display by logging it — with optional automatic value probes.
 
 > **Unofficial project.** EasyLog is inspired by Quokka but is not affiliated with or endorsed by Quokka or Wallaby.js.
 
@@ -9,13 +9,13 @@ A live JavaScript / TypeScript scratchpad for [Zed](https://zed.dev) and [VS Cod
 ## Features
 
 - **Works in Zed and VS Code** — one shared language server, runner, and formatting layer, with a small native adapter for each editor.
-- **Console-only by default** — only explicit `console.log`, `warn`, `error`, `info`, `debug`, `table`, and other console calls are shown, on the line that called them. You decide what data to display.
-- **Opt-in live values** — set `showValues: true` to also show automatic probes for variable declarations, destructuring, and expression statements.
-- **JavaScript, TypeScript, and TSX** — types, interfaces, enums, classes, generics, and JSX are stripped/transformed on the fly, no build step or config needed.
-- **Local imports work** — relative `import`/`require` and dynamic `import()` of `.ts`, `.tsx`, `.js`, `.jsx`, `.json`, and packages from `node_modules` are resolved from the file's location. Project aliases in `tsconfig.json` / `jsconfig.json` (`paths` such as `@/*` → `./src/*`, `baseUrl`, and `extends`) are honored too.
-- **Async output** — `setTimeout`, `setInterval`, promises, `fetch`, and top-level `await` are tracked while the run is active.
-- **Errors where they happen** — syntax errors show a code frame; runtime errors are placed on the line that threw (red error diagnostic).
-- **Readable log dialog** — inline previews stay compact; hover the displayed inline hint in Zed or the source line in VS Code for one rendered Markdown popup with a type header (from `Object.prototype.toString.call`) and the complete, pretty-printed, syntax-highlighted multi-line output. Long arrays and JSON scroll inside the dialog instead of collapsing to `… more items`. In VS Code the popup includes a **Copy full output** link; in Zed error popups include **Copy Diagnostic**.
+- **Console-only by default** — only explicit JavaScript `console.*` calls and Python `print()` / `sys.stdout` / `sys.stderr` output are shown, on the line that produced them. You decide what data to display.
+- **Opt-in live values** — set `showValues: true` to also show automatic probes for JavaScript declarations, destructuring, and expression statements, and Python assignments and expression statements.
+- **JavaScript, TypeScript, TSX, and Python** — JS/TS types, interfaces, enums, classes, generics, and JSX are stripped/transformed on the fly; Python runs directly on your installed Python 3 interpreter. No build step or config needed.
+- **Local imports work** — for JS/TS, relative `import`/`require` and dynamic `import()` of `.ts`, `.tsx`, `.js`, `.jsx`, `.json`, and packages from `node_modules` are resolved from the file's location, including packages whose ESM subpath imports omit file extensions. Project aliases in `tsconfig.json` / `jsconfig.json` (`paths` such as `@/*` → `./src/*`, `baseUrl`, and `extends`) are honored too. Python files import local modules from the document folder and project working directory.
+- **Async output** — JS/TS `setTimeout`, `setInterval`, promises, `fetch`, and top-level `await` are tracked while the run is active; Python `asyncio` tasks and top-level `await` are awaited with the same timeout rules.
+- **Errors where they happen** — syntax errors show a code frame; runtime errors are placed on the line that threw or raised (red error diagnostic), with JS stack frames or Python tracebacks.
+- **Readable log dialog** — inline previews stay compact; hover the displayed inline hint in Zed or the source line in VS Code for one rendered Markdown popup with a type header (`Object.prototype.toString.call` for JS, the Python type name for Python) and the complete, pretty-printed, syntax-highlighted multi-line output. Long arrays and JSON scroll inside the dialog instead of collapsing to `… more items`. In VS Code the popup includes a **Copy full output** link; in Zed error popups include **Copy Diagnostic**.
 - **Explicit start / stop globally or per file** — four direct, idempotent actions: **Start on Current File**, **Stop on Current File**, **Start Globally**, and **Stop Globally**. No toggle guessing and no stale markers locking a file in the wrong state.
 
 Example output on a TypeScript file (default console-only mode):
@@ -35,6 +35,15 @@ const total = doubled.reduce((sum, n) => sum + n, 0);  // total = 12
 console.log("total", total);                           // total 12
 ```
 
+Python works the same way:
+
+```py
+name = "Ada"
+items = [1, 2, 3]
+
+print("items:", items)  # items: [1, 2, 3]
+```
+
 Each preview appears after the code on the same line. Lines with several events are joined with `  │  `, deduplicated, and capped at 5 items (`… (+N more)`). Errors are still reported as error diagnostics in both modes.
 
 ## Requirements
@@ -42,6 +51,7 @@ Each preview appears after the code on the same line. Lines with several events 
 - **Zed 1.33.0 or newer** (built and tested against Zed 1.33.0 / extension API `0.7.0`), **or VS Code 1.90.0 or newer**.
 - **Node.js 20+** for Zed: Zed's managed Node runtime is preferred; if unavailable, `node` must be on your shell `PATH`.
 - VS Code uses its own built-in Node/Electron runtime, so the installed extension needs no separate Node.js install.
+- **Python 3** to run `.py` / `.pyw` files. EasyLog looks for `python3` (then `python`) on `PATH` plus common install locations; set `EASYLOG_PYTHON` to an interpreter path to override discovery. Missing Python only affects Python files and reports a helpful error on them.
 - Only when building from source: **Node.js 20+ with npm**; for the Zed extension, **Rust** with the `wasm32-wasip2` target.
 
 ## Installation
@@ -81,7 +91,7 @@ VS Code asks you to trust the workspace on first use because EasyLog executes th
 
 ### Verify it is running
 
-Open a `.js`, `.ts`, or `.tsx` file (or try `examples/demo.ts`). Within a moment after typing, console logs appear at the end of the lines that produced them. (See [Configuration](#configuration) if you want automatic values for every declaration/expression too.)
+Open a `.js`, `.ts`, `.tsx`, or `.py` file (or try `examples/demo.ts`). Within a moment after typing, console logs appear at the end of the lines that produced them. (See [Configuration](#configuration) if you want automatic values for every declaration/expression too.)
 
 - **Zed:** enable both inline diagnostics (for error popups) and inlay hints (for the hoverable value output) in `settings.json`:
 
@@ -297,7 +307,7 @@ Settings are regular VS Code settings (`easylog.*`):
 | `maxFileSizeBytes` | `524288` | Files larger than this are skipped (1 KiB–10 MiB). |
 | `maxRunners` | `2` | Maximum number of live runner processes per workspace (1–16). Runners for the least recently edited documents are stopped when the limit is reached; their last inline output stays until the next edit restarts a runner. |
 
-Runner processes also exit after 30 seconds without a run (`EASYLOG_RUNNER_IDLE_MS` overrides this for testing), so opening many JavaScript/TypeScript tabs does not keep one Node process per tab alive indefinitely. A fresh runner starts automatically on the next edit, and previously published values remain visible until then.
+Runner processes (Node for JS/TS, Python for Python files) also exit after 30 seconds without a run (`EASYLOG_RUNNER_IDLE_MS` overrides this for testing), so opening many tabs does not keep one runner process per tab alive indefinitely. A fresh runner starts automatically on the next edit, and previously published values remain visible until then.
 
 Settings nested under an `"easylog"` or `"easyLog"` key in configuration notifications are also accepted by the server.
 
@@ -323,18 +333,19 @@ In Zed, the extension honors Zed's standard `lsp.easylog.binary` overrides:
 
 - `path` overrides the Node.js executable (defaults to Zed's Node runtime, then `node` from the shell environment).
 - `arguments` overrides the server entry arguments; normally leave this unset.
-- `env` adds environment variables. `EASYLOG_DEBUG_LOG=/path/to/file` writes a trace of LSP messages, runs, and published diagnostics to that file.
+- `env` adds environment variables. `EASYLOG_DEBUG_LOG=/path/to/file` writes a trace of LSP messages, runs, and published diagnostics to that file, and `EASYLOG_PYTHON=/path/to/python3` selects the Python interpreter.
 
 ### Zed: turning it off for some languages
 
-The server starts automatically for JavaScript, TypeScript, and TSX. To keep it installed but disabled for a language, exclude it in your language server list:
+The server starts automatically for JavaScript, TypeScript, TSX, and Python. To keep it installed but disabled for a language, exclude it in your language server list:
 
 ```json
 {
   "languages": {
     "JavaScript": { "language_servers": ["!easylog", "..."] },
     "TypeScript": { "language_servers": ["!easylog", "..."] },
-    "TSX": { "language_servers": ["!easylog", "..."] }
+    "TSX": { "language_servers": ["!easylog", "..."] },
+    "Python": { "language_servers": ["!easylog", "..."] }
   }
 }
 ```
@@ -345,10 +356,10 @@ The server starts automatically for JavaScript, TypeScript, and TSX. To keep it 
 Zed ──LSP──▶ Rust WASM extension (src/lib.rs)
                   │ spawns Node with embedded server bundle
                   ▼
-VS Code ──LSP──▶ VS Code adapter (vscode/) ──▶ LSP server (server/src/server.ts)
-                                                   │ fork
-                                                   ▼
-                                         runner process (server/src/runner.ts)
+VS Code ──LSP──▶ VS Code adapter (vscode/) ──▶ LSP server (server/src/main.ts → server.ts)
+                                                   │ language adapter + runner transport
+                                                   ├── Node VM runner (server/src/runner.ts)
+                                                   └── Python 3 runner (embedded script)
 ```
 
 Both adapters speak the same LSP protocol to the same server. For every source line the server builds a compact preview and a fenced code block with the full, pretty-printed output. Error lines are always published as error diagnostics so they keep a red range and copy action; value-only lines are published according to the client:
@@ -356,16 +367,17 @@ Both adapters speak the same LSP protocol to the same server. For every source l
 - **Zed:** the extension starts the server in inlay-hint mode. Value-only lines are LSP **inlay hints** with the preview as the label and the full Markdown dialog as the tooltip, because Zed only lets the pointer hover inlay hints — not inline diagnostic previews. The tooltip has a type header (e.g. `[object Array]`) followed by only the full highlighted block, so the preview is not repeated inside the dialog. Hovering the displayed hint after the line opens the rich popup. Error lines stay error diagnostics with **Copy Diagnostic**. Inlay hints and inline diagnostics must both be enabled in Zed settings.
 - **VS Code:** the adapter maps diagnostics to VS Code's Problems panel and error underlines, renders previews as inline after-line decorations, registers a hover provider for source lines, and adds a **Copy full output** command link. It spawns the shared server using VS Code's built-in Node/Electron runtime.
 
-Shared modules:
+Language support is dependency-inverted behind a single `LanguageAdapter` interface (`server/src/languages/types.ts`): an adapter declares its language ids and extensions, skip rules, how to create a document runner/transport, and how to map a run request onto its runner protocol. `LanguageRegistry` resolves documents by language id then extension, and `EasyLogServer` receives the registry through its constructor (the default JavaScript + Python registry is built in `server/src/languages/index.ts`; `server/src/main.ts` is the process composition root). Each adapter pairs with a `RunnerTransport` (`server/src/runner-transport.ts`); `RunnerClient` owns lifecycle, watchdog, cancel/restart, and idle exit without knowing which language is running.
 
-- **Instrumentation** (`server/src/instrument.ts`): the file is parsed with Babel (TypeScript + React presets, CommonJS module transform). In the default console-only mode, `console.*` calls are left in place and recorded by the runner's sandbox `console` with their call-site line. With `showValues: true`, an extra pass inserts value probes after variable declarations and expression statements and wraps `console.*` calls. Generated code keeps one line per source line where possible so errors and logs map back to the right row.
-- **Runner** (`server/src/runner.ts`): a persistent child process per document executes the transformed code inside a fresh `vm` context. It provides a custom `require` for relative TS/JS/JSON modules, tsconfig/jsconfig `paths` and `baseUrl` aliases, and packages, wraps timers and `fetch` so pending async work can be tracked, enforces the async window, and is killed/restarted after blocking synchronous code hits the watchdog.
-- **Server** (`server/src/server.ts`): debounces edits, keeps one runner per open document, turns events into hint diagnostics (one per line, zero-width at end of line), uses error diagnostics for runtime/syntax errors, and polls the pause/disable markers.
-- **Shared helpers** (`shared/`): pause markers (`pause.ts`), document paths (`document.ts`), and dialog Markdown formatting (`dialog.ts`) used by both the server and the VS Code adapter.
-- **Zed extension** (`src/lib.rs`): registers the `easylog` language server for `JavaScript`, `TypeScript`, and `TSX`, resolves Node via `zed::node_binary_path()` with a fallback to `node` in the worktree shell, and writes the embedded server bundles into Zed's extension work directory.
-- **VS Code extension** (`vscode/`): manifest in `package.json`; adapter in `extension.ts`, LSP transport in `lsp-client.ts`, and editor presentation in `view.ts`, bundled to `dist/extension.js`.
+- **Instrumentation** (`server/src/instrument.ts`): JS/TS files are parsed with Babel (TypeScript + React presets, CommonJS module transform). In the default console-only mode, `console.*` calls are left in place and recorded by the runner's sandbox `console` with their call-site line. With `showValues: true`, an extra pass inserts value probes after variable declarations and expression statements and wraps `console.*` calls. Generated code keeps one line per source line where possible so errors and logs map back to the right row.
+- **JavaScript/TypeScript runner** (`server/src/runner.ts`): a persistent Node child per document executes the transformed code inside a fresh `vm` context. It provides a custom `require` for relative TS/JS/JSON modules, tsconfig/jsconfig `paths` and `baseUrl` aliases, and packages, and installs a module-resolution fallback so ESM packages that import extensionless subpaths (`import "pkg/sub"`) resolve like CommonJS does. It wraps timers and `fetch` so pending async work can be tracked, enforces the async window, and is killed/restarted after blocking synchronous code hits the watchdog.
+- **Python runner** (`server/src/python-runner-script.ts`): embedded in the server bundle, written to a temp file, and run by the discovered Python 3 interpreter per document. It captures `print()`/stdout/stderr, compiles the file with top-level `await` support, instruments assignments and expression statements with AST probes when `showValues` is enabled, tracks `asyncio` tasks, and reports tracebacks, syntax-error code frames, and typed values (JSON-pretty for JSON-compatible containers, `pprint` otherwise).
+- **Server** (`server/src/server.ts`, entry `server/src/main.ts`): debounces edits, keeps one runner per open document, turns events into hint diagnostics (one per line, zero-width at end of line), uses error diagnostics for runtime/syntax errors, and polls the pause/disable markers.
+- **Shared helpers** (`shared/`): the language catalog (`languages.ts`), pause markers (`pause.ts`), document paths (`document.ts`), and dialog Markdown formatting (`dialog.ts`) used by both the server and the editors.
+- **Zed extension** (`src/lib.rs`): registers the `easylog` language server for `JavaScript`, `TypeScript`, `TSX`, and `Python`, resolves Node via `zed::node_binary_path()` with a fallback to `node` in the worktree shell, and writes the embedded server bundles into Zed's extension work directory.
+- **VS Code extension** (`vscode/`): manifest in `package.json`; adapter in `extension.ts`, LSP transport in `lsp-client.ts`, and editor presentation in `view.ts`, bundled to `dist/extension.js`. Supported language ids are derived from the shared catalog.
 
-Output from module top-level evaluation is suppressed so importing a module does not spam values; logs from functions defined in imported modules are attributed to the calling line in the main file.
+For JavaScript/TypeScript, output from module top-level evaluation is suppressed so importing a module does not spam values; logs from functions defined in imported modules are attributed to the calling line in the main file. Python output from imported modules is likewise attributed to the line in your file that triggered it.
 
 ## Security and privacy
 
@@ -379,7 +391,9 @@ Output from module top-level evaluation is suppressed so importing a module does
 ## Limitations
 
 - This is a focused live-console scratchpad, not a full Quokka/Wallaby replacement: no coverage gutter, no inline timing/profiling, no debugger integration, no npm auto-install.
-- The inline preview shows only a compact, collapsed summary. In Zed, hover the displayed inlay hint after the line to open the full Markdown dialog; error diagnostics also have **Copy Diagnostic** in their popup. Dialog headers show the logged value's type using `Object.prototype.toString.call` (for example `[object Array]`, `[object Map]`, or `[object Custom]` for objects with `Symbol.toStringTag`). Inlay hint tooltips do not have a copy button because Zed's shared hover popup hides code-block copy controls; use the error popup's copy button or copy from the dialog text. In VS Code, hover the source line (or open the Problems panel) for the full dialog and its **Copy full output** link. The inline preview is collapsed and capped at 240 characters (inspect depth 5, strings/arrays capped). The dialog pretty-prints the full value instead: JSON data is highlighted as `json`, other JavaScript values as `js`, with indented multi-line output and no item/string cutoff, up to 50,000 characters per event and 60,000 per line; anything beyond that is truncated with a notice. A single string argument that parses as JSON is beautified automatically.
+- The inline preview shows only a compact, collapsed summary. In Zed, hover the displayed inlay hint after the line to open the full Markdown dialog; error diagnostics also have **Copy Diagnostic** in their popup. Dialog headers show the logged value's type using `Object.prototype.toString.call` for JavaScript (for example `[object Array]`, `[object Map]`, or `[object Custom]` for objects with `Symbol.toStringTag`), and the Python type name for Python (for example `int`, `str`, `list`, or `dict`). Inlay hint tooltips do not have a copy button because Zed's shared hover popup hides code-block copy controls; use the error popup's copy button or copy from the dialog text. In VS Code, hover the source line (or open the Problems panel) for the full dialog and its **Copy full output** link. The inline preview is collapsed and capped at 240 characters (inspect depth 5, strings/arrays capped). The dialog pretty-prints the full value instead: JSON data is highlighted as `json`, other JavaScript values as `js`, and Python values as `python`, with indented multi-line output and no item/string cutoff, up to 50,000 characters per event and 60,000 per line; anything beyond that is truncated with a notice. A single string argument that parses as JSON is beautified automatically.
+- Python runs in a persistent child process for each file. `input()` is rejected because stdin is reserved for the runner protocol, stdout/stderr writes are captured, and blocking synchronous Python code is stopped by `syncTimeoutMs` and restarted on the next edit, just like JavaScript. Stub files (`.pyi`) and files under `__pycache__`, `site-packages`, or `dist-packages` are skipped.
+- Python tracebacks include local project frames only; frames from installed packages are omitted from the dialog. Python value probes cover assignments (`=`, annotated assignments, augmented assignments, tuple/list destructuring) and expression statements except bare constants and direct `print()` calls.
 - VS Code does not currently dispatch hover events to virtual text drawn after a line, so hover the source line itself (not the inline preview) to open the full dialog there.
 - In Zed, value output appears through LSP inlay hints. Keep both `"inlay_hints": { "enabled": true }` and `"diagnostics": { "inline": { "enabled": true } }` enabled; with inlay hints off only errors are shown inline.
 - To keep the editor responsive, a run records at most 40 events per line and 5000 events overall; output beyond that is suppressed with a notice.
@@ -393,7 +407,7 @@ Output from module top-level evaluation is suppressed so importing a module does
 ```sh
 cd server
 npm ci
-npm test          # builds bundles and runs 55 TypeScript unit + LSP integration tests
+npm test          # builds bundles and runs 78 TypeScript unit + LSP integration tests
 npm run build     # bundles server, runner, VS Code extension, and VS Code tests
 npm run typecheck # type-checks shared, server, and VS Code TypeScript sources
 ```
@@ -403,7 +417,7 @@ From the repository root:
 ```sh
 npm run build        # same bundle build
 npm run typecheck    # type-check the whole repository
-npm test             # server test suite (55 tests)
+npm test             # server test suite (78 tests)
 npm run test:vscode  # builds, then runs VS Code integration tests in an isolated profile
 npm run package      # builds and packages easylog-0.1.0.vsix (uses npx @vscode/vsce)
 ```
@@ -430,6 +444,7 @@ Cargo.toml / src/lib.rs      Rust WASM extension (embeds server bundles, launche
 extension.wasm               Built Zed extension
 shared/dialog.ts             Shared hover/diagnostic Markdown formatting
 shared/document.ts           Shared document path resolution
+shared/languages.ts          Shared language catalog (ids, extensions, display names)
 shared/pause.ts              Shared per-file start/stop overrides and global stop switch
 bin/easylog-toggle           Shell CLI for the four start/stop tasks
 examples/                    Small demo files (JS, TS, imports)
@@ -438,14 +453,18 @@ vscode/view.ts               VS Code diagnostics, inline previews, hover, copy s
 vscode/lsp-client.ts         Minimal LSP stdio client (no runtime dependencies)
 vscode/test/                 VS Code integration tests and isolated-profile runner
 server/scripts/build.ts      esbuild bundling for server, runner, extension, and tests
+server/src/main.ts           Composition root: process entry, default language registry
 server/src/instrument.ts     Babel instrumentation (console wrapping, value probes)
-server/src/runner.ts         VM runner: timers/fetch tracking, module loading
-server/src/runner-client.ts  Runner process management, watchdog, idle exit
+server/src/runner.ts         JS/TS VM runner: timers/fetch tracking, module loading
+server/src/runner-client.ts  Runner lifecycle, watchdog, idle exit (language-agnostic)
+server/src/runner-transport.ts Node fork and Python process transports + interpreter discovery
+server/src/python-runner-script.ts Embedded Python runner source
+server/src/languages/        Language adapters (types.ts, registry.ts, javascript.ts, python.ts)
 server/src/server.ts         LSP server: document lifecycle, runs, pause/reload
 server/src/diagnostics.ts    Inline previews, inlay hints, full Markdown dialog rendering
 server/src/format.ts         Value/console formatting helpers
 server/src/logging.ts        stderr + optional EASYLOG_DEBUG_LOG logging
-server/test/                 Node test suite (instrumentation + end-to-end LSP over stdio)
+server/test/                 Node test suite (instrumentation, adapters, LSP, Python, DI)
 dist/                        Built VS Code extension (dist/extension.js) and test bundles
 ```
 

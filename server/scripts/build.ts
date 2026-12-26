@@ -18,7 +18,7 @@ const common = {
 async function main(): Promise<void> {
   await build({
     ...common,
-    entryPoints: [path.join(serverRoot, "src/server.ts")],
+    entryPoints: [path.join(serverRoot, "src/main.ts")],
     outfile: path.join(serverRoot, "dist/easylog-server.cjs"),
   });
 

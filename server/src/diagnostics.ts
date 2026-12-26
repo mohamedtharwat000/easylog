@@ -1,4 +1,9 @@
-import { diagnosticMessage, dialogTooltipMarkdown, mergeDataTypes } from "../../shared/dialog";
+import {
+  diagnosticMessage,
+  dialogTooltipMarkdown,
+  mergeDataTypes,
+  mergeLanguage,
+} from "../../shared/dialog";
 import type { DialogLanguage, DiagnosticMarkup } from "../../shared/dialog";
 import { capText, logPrefix } from "./format";
 
@@ -85,7 +90,13 @@ function formatEventDetail(event: DiagnosticEvent): string {
 
 function eventLanguage(event: DiagnosticEvent): DialogLanguage {
   if (event.kind === "log" || event.kind === "value") {
-    if (event.textLanguage === "json" || event.textLanguage === "js") return event.textLanguage;
+    if (
+      event.textLanguage === "json" ||
+      event.textLanguage === "js" ||
+      event.textLanguage === "python"
+    ) {
+      return event.textLanguage;
+    }
   }
   return "text";
 }
@@ -93,10 +104,7 @@ function eventLanguage(event: DiagnosticEvent): DialogLanguage {
 /** Pick one fence language for all events shown on a line. */
 function combinedLanguage(parts: DetailPart[]): DialogLanguage {
   let language: DialogLanguage = "text";
-  for (const part of parts) {
-    if (part.language === "js") return "js";
-    if (part.language === "json") language = "json";
-  }
+  for (const part of parts) language = mergeLanguage(language, part.language);
   return language;
 }
 

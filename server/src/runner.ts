@@ -34,6 +34,180 @@ const nativeDynamicImport = new Function("specifier", "return import(specifier)"
   specifier: string,
 ) => Promise<any>;
 
+// ---------------------------------------------------------------------------
+// ESM resolution compatibility for installed packages
+// ---------------------------------------------------------------------------
+//
+// Native ESM resolution requires explicit file extensions inside package
+// subpaths, unlike CommonJS. Real-world packages still `import "pkg/sub"` where
+// `pkg` has no `exports` map (Next.js, for example), so Node's ESM loader
+// throws ERR_MODULE_NOT_FOUND even though `require("pkg/sub")` works. The
+// loader hook below falls back to CommonJS-style resolution when ESM resolution
+// fails, and exposes a virtual specifier used to resolve bare imports relative
+// to the user's file instead of the runner bundle.
+
+const ESM_RESOLVE_PREFIX = "easylog-resolve:";
+
+interface SyncModuleResolveContext {
+  parentURL?: string;
+  conditions?: string[];
+}
+
+interface SyncModuleResolveResult {
+  url: string;
+  shortCircuit?: boolean;
+}
+
+type SyncNextResolve = (
+  specifier: string,
+  context?: SyncModuleResolveContext,
+) => SyncModuleResolveResult;
+
+interface ModuleResolveHooksApi {
+  registerHooks?: (hooks: {
+    resolve?: (
+      specifier: string,
+      context: SyncModuleResolveContext,
+      nextResolve: SyncNextResolve,
+    ) => SyncModuleResolveResult;
+  }) => void;
+  register?: (specifier: string, parentURL?: string) => void;
+}
+
+const ESM_LOADER_SOURCE = String.raw`
+import Module from "node:module";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+
+const PREFIX = "easylog-resolve:";
+
+function fallbackResolve(specifier, parentURL) {
+  if (!specifier) return null;
+  if (/^[A-Za-z][A-Za-z0-9+.-]*:/.test(specifier) && !/^[A-Za-z]:[\\/]/.test(specifier)) return null;
+  try {
+    const base =
+      parentURL && parentURL.startsWith("file:")
+        ? parentURL
+        : pathToFileURL(path.join(process.cwd(), "__easylog_entry__.js")).href;
+    const resolved = Module.createRequire(base).resolve(specifier);
+    if (Module.isBuiltin(resolved)) return null;
+    return pathToFileURL(resolved).href;
+  } catch {
+    return null;
+  }
+}
+
+export async function resolve(specifier, context, nextResolve) {
+  if (specifier.startsWith(PREFIX)) {
+    try {
+      const decoded = JSON.parse(
+        Buffer.from(specifier.slice(PREFIX.length), "base64url").toString("utf8"),
+      );
+      if (decoded && typeof decoded.request === "string" && typeof decoded.parent === "string") {
+        return await nextResolve(decoded.request, { ...context, parentURL: decoded.parent });
+      }
+    } catch {
+      // Fall through to default resolution.
+    }
+    return nextResolve(specifier, context);
+  }
+  try {
+    return await nextResolve(specifier, context);
+  } catch (error) {
+    const fallback = fallbackResolve(specifier, context && context.parentURL);
+    if (fallback) return { url: fallback, shortCircuit: true };
+    throw error;
+  }
+}
+`;
+
+function esmResolutionFallback(specifier: string, parentURL?: string): string | null {
+  if (!specifier) return null;
+  if (
+    /^[A-Za-z][A-Za-z0-9+.-]*:/.test(specifier) &&
+    !/^[A-Za-z]:[\\/]/.test(specifier)
+  ) {
+    return null;
+  }
+  try {
+    const base =
+      parentURL && parentURL.startsWith("file:")
+        ? parentURL
+        : pathToFileURL(path.join(process.cwd(), "__easylog_entry__.js")).href;
+    const resolved = Module.createRequire(base).resolve(specifier);
+    if (Module.isBuiltin(resolved)) return null;
+    return pathToFileURL(resolved).href;
+  } catch {
+    return null;
+  }
+}
+
+function decodeEsmResolveRequest(specifier: string): { request: string; parent: string } | null {
+  try {
+    const decoded = JSON.parse(
+      Buffer.from(specifier.slice(ESM_RESOLVE_PREFIX.length), "base64url").toString("utf8"),
+    );
+    if (
+      decoded &&
+      typeof decoded.request === "string" &&
+      typeof decoded.parent === "string"
+    ) {
+      return decoded as { request: string; parent: string };
+    }
+  } catch {
+    // Ignore malformed virtual specifiers.
+  }
+  return null;
+}
+
+let esmResolutionHooksInstalled = false;
+
+function installEsmResolutionHooks(): boolean {
+  if (esmResolutionHooksInstalled) return true;
+  const api = Module as unknown as ModuleResolveHooksApi;
+  if (typeof api.registerHooks === "function") {
+    api.registerHooks({
+      resolve(specifier, context, nextResolve) {
+        if (specifier.startsWith(ESM_RESOLVE_PREFIX)) {
+          const decoded = decodeEsmResolveRequest(specifier);
+          if (decoded) return nextResolve(decoded.request, { ...context, parentURL: decoded.parent });
+          return nextResolve(specifier, context);
+        }
+        try {
+          return nextResolve(specifier, context);
+        } catch (error) {
+          const fallback = esmResolutionFallback(specifier, context && context.parentURL);
+          if (fallback) return { url: fallback, shortCircuit: true };
+          throw error;
+        }
+      },
+    });
+    esmResolutionHooksInstalled = true;
+    return true;
+  }
+  if (typeof api.register === "function") {
+    const encoded = Buffer.from(ESM_LOADER_SOURCE, "utf8").toString("base64");
+    api.register(`data:text/javascript;base64,${encoded}`);
+    esmResolutionHooksInstalled = true;
+    return true;
+  }
+  return false;
+}
+
+/** Import a bare package specifier as if it were imported from `fromFile`. */
+function importBareFromProject(request: string, fromFile: string): Promise<unknown> {
+  if (installEsmResolutionHooks()) {
+    const payload = Buffer.from(
+      JSON.stringify({ request, parent: pathToFileURL(fromFile).href }),
+      "utf8",
+    ).toString("base64url");
+    return nativeDynamicImport(`${ESM_RESOLVE_PREFIX}${payload}`);
+  }
+  return nativeDynamicImport(request);
+}
+
+installEsmResolutionHooks();
+
 const DEFAULT_ASYNC_TIMEOUT_MS = 5000;
 const SETTLE_QUIET_MS = 40;
 const FLUSH_INTERVAL_MS = 25;
@@ -1309,7 +1483,8 @@ function makeDynamicImport(run: Run, fromFile: string): (specifier: unknown) => 
       try {
         resolvedPackage = hostRequire.resolve(request);
       } catch {
-        // Fall back to host resolution from the runner itself.
+        // The package may only expose an `import` condition, which
+        // createRequire cannot see; resolve it relative to the user's file.
       }
       if (resolvedPackage) {
         if (Module.isBuiltin(resolvedPackage) || resolvedPackage.startsWith("node:")) {
@@ -1317,7 +1492,7 @@ function makeDynamicImport(run: Run, fromFile: string): (specifier: unknown) => 
         }
         return nativeDynamicImport(pathToFileURL(resolvedPackage).href);
       }
-      return nativeDynamicImport(request);
+      return importBareFromProject(request, fromFile);
     } catch (error) {
       return Promise.reject(error);
     }

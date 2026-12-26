@@ -999,6 +999,52 @@ test("supports dynamic import of aliases, local modules, builtins, and packages"
   assert.equal(requireDiagnostic(snapshot, 4).message.split("\n")[0], "dyn 6 7 13 b.txt 42");
 });
 
+test("resolves ESM package subpaths inside installed dependencies without extensions", async (t) => {
+  const files = {
+    // Mirrors packages like Next.js: no `exports` map, so Node's native ESM
+    // resolver rejects `import "inner-dep/sub"` unless extension probing runs.
+    "node_modules/inner-dep/package.json": JSON.stringify({
+      name: "inner-dep",
+      main: "./sub.js",
+    }),
+    "node_modules/inner-dep/sub.js": "exports.answer = 42;\n",
+    "node_modules/esm-wrapper/package.json": JSON.stringify({
+      name: "esm-wrapper",
+      type: "module",
+      exports: { ".": "./index.js" },
+    }),
+    "node_modules/esm-wrapper/index.js": [
+      'import { answer } from "inner-dep/sub";',
+      "export const result = answer + 1;",
+    ].join("\n"),
+    // A package exposing only an `import` export condition cannot be resolved
+    // through createRequire; the runner resolves it from the user's file.
+    "node_modules/import-only/package.json": JSON.stringify({
+      name: "import-only",
+      type: "module",
+      exports: { ".": { import: "./index.mjs" } },
+    }),
+    "node_modules/import-only/index.mjs": [
+      'import { answer } from "inner-dep/sub";',
+      "export const doubled = answer * 2;",
+    ].join("\n"),
+    "src/main.ts": [
+      'const wrapper = await import("esm-wrapper");',
+      'const only = await import("import-only");',
+      'console.log("esm", wrapper.result, only.doubled);',
+    ].join("\n"),
+  };
+  const { client, project } = await withClient(t, { files, initializationOptions: { debounceMs: 30 } });
+  const file = path.join(project, "src", "main.ts");
+  const uri = client.didOpen(file, fs.readFileSync(file, "utf8"));
+
+  const snapshot = await client.waitForDiagnostics(uri, (diags) =>
+    diags.some((diag) => diag.range.start.line === 2),
+  );
+  assert.equal(requireDiagnostic(snapshot, 2).severity, 4);
+  assert.equal(requireDiagnostic(snapshot, 2).message.split("\n")[0], "esm 43 84");
+});
+
 test("supports incremental content changes", async (t) => {
   const { client, project } = await withClient(t, { initializationOptions: { debounceMs: 30 } });
   const file = path.join(project, "incremental.js");

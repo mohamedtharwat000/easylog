@@ -1,7 +1,7 @@
 {
   "name": "easylog",
   "displayName": "EasyLog",
-  "description": "Live JavaScript and TypeScript scratchpad: runs your file as you type and shows console output inline.",
+  "description": "Live JavaScript, TypeScript, and Python scratchpad: runs your file as you type and shows console output inline.",
   "version": "0.1.0",
   "publisher": "mohamedtharwat000",
   "private": true,
@@ -20,6 +20,7 @@
   "keywords": [
     "javascript",
     "typescript",
+    "python",
     "scratchpad",
     "console",
     "live"
@@ -31,7 +32,7 @@
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": false,
-      "description": "EasyLog runs the open JavaScript/TypeScript file locally."
+      "description": "EasyLog runs the open JavaScript, TypeScript, or Python file locally."
     },
     "virtualWorkspaces": {
       "supported": false,
@@ -43,6 +44,7 @@
     "onLanguage:javascriptreact",
     "onLanguage:typescript",
     "onLanguage:typescriptreact",
+    "onLanguage:python",
     "onCommand:easylog.startCurrentFile",
     "onCommand:easylog.stopCurrentFile",
     "onCommand:easylog.startGlobal",
