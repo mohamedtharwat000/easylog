@@ -1,12 +1,24 @@
+<div align="center">
+
 # EasyLog
 
-A **free, open-source live scratchpad** for [Zed](https://zed.dev) and [VS Code](https://code.visualstudio.com): run your file as you type and see its runtime data right next to the code that produced it.
+**A free, open-source live scratchpad for [Zed](https://zed.dev) and [VS Code](https://code.visualstudio.com).**
+Write code, see runtime values appear inline as you type, and hover any value for a rich, scrollable inspector.
 
 ![status](https://img.shields.io/badge/status-experimental-orange)
 [![license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 ![editors](https://img.shields.io/badge/editors-Zed%20%7C%20VS%20Code-007ACC)
+![languages](https://img.shields.io/badge/languages-JS%20%C2%B7%20TS%20%C2%B7%20JSX%20%C2%B7%20TSX%20%C2%B7%20Python-3c873a)
+
+<a href="docs/screenshots/hero.png"><img src="docs/screenshots/hero.png" alt="EasyLog in VS Code: live console output appears inline on each line and hovering shows a rich, pretty-printed dialog" width="900"></a>
+
+<sub>Screenshots use VS Code's Default Dark Modern theme. In Zed the same output appears as hoverable inlay hints.</sub>
+
+</div>
 
 > **Unofficial project.** EasyLog is inspired by Quokka but is not affiliated with or endorsed by Quokka or Wallaby.js.
+
+No launch configuration. No breakpoints. No watch pane. No terminal tab. Just write a `console.log` (or turn on `showValues`), save nothing, and the live value appears inline — hover it for the complete, pretty-printed, syntax-highlighted result.
 
 ```ts
 const prices = [12, 18, 7];
@@ -14,8 +26,6 @@ const total = prices.reduce((sum, n) => sum + n, 0);
 
 console.log("total:", total);  // ← EasyLog shows: total: 37
 ```
-
-No launch configuration. No breakpoints. No watch pane. No terminal tab. Just write a `console.log` (or turn on `showValues`), save nothing, and the live value appears inline — hover it for the complete, pretty-printed, syntax-highlighted result.
 
 ## Why EasyLog?
 
@@ -238,6 +248,10 @@ print("metadata:", {"ok": True})  # formatted as JSON in the dialog
 
 A single string argument that looks like a JSON object or array is parsed and pretty-printed automatically. Multiple arguments are formatted like Node's `console.log` (spaces between arguments, objects inspected with depth) and Python's `print()`.
 
+![EasyLog in VS Code running a Python script: inline print output appears next to each call, and hovering opens a dialog with a pretty-printed dict](docs/screenshots/python.png)
+
+*Python works the same way: `print()` output appears next to each call, and hovering opens the full value in a syntax-highlighted dialog.*
+
 ### 2. Automatic value probes (`showValues`)
 
 If you would rather not write `console.log` at all, set `showValues` to `true`:
@@ -280,6 +294,10 @@ console.log("total", total);                            // total 6
 - `showValues` applies live when you change the setting — no editor restart needed.
 - Leave it `false` when you want only deliberate logs. Probes are great for exploration and learning; explicit logs are great for focused output.
 
+![EasyLog showValues mode in VS Code: each declaration shows its runtime value inline](docs/screenshots/values.png)
+
+*With `"easylog.showValues": true`, every declaration shows its runtime value inline — no `console.log` needed.*
+
 ### 3. Inline previews
 
 Every line with output gets one compact inline preview at the end of that line:
@@ -317,6 +335,10 @@ The dialog contains:
    - **VS Code:** the dialog title includes a **Copy full output** link that copies the detail text to the clipboard (`easylog.copyOutput`). The status bar confirms the copy.
    - **Zed:** error diagnostic popups have **Copy Diagnostic**. Inlay hint tooltips do not have a copy button because Zed's shared hover popup hides code-block copy controls; select the text from the dialog if you need to copy a value.
 
+![EasyLog hover dialog in VS Code showing an array of objects pretty-printed with syntax highlighting](docs/screenshots/dialog.png)
+
+*The hover dialog shows the complete, scrollable value — not the compact preview.*
+
 Example dialog in VS Code for `console.log("doubled:", doubled)` (shown as raw Markdown):
 
 ````markdown
@@ -352,6 +374,10 @@ throw new Error("boom");         // ← error diagnostic on this line
 
 - **What does not throw still logs:** `console.error("oops")` is displayed as a normal log line with an `[error] ` prefix; use `throw` or Python `raise` for real error diagnostics.
 - A runtime error ends that run. Fix the code and EasyLog reruns automatically.
+
+![EasyLog in VS Code: a runtime error is underlined on the line that threw, with the native hover showing the error message, stack trace, and Quick Fix link](docs/screenshots/error.png)
+
+*Runtime errors land on the line that threw. Hover shows the stack trace; **Quick Fix** offers **EasyLog: Copy full output**.*
 
 ### 6. Imports, aliases, and real projects
 
