@@ -57,6 +57,15 @@ console.log("total:", total);  // ← EasyLog shows: total: 37
 - TypeScript types, interfaces, enums, classes, generics, and JSX are transformed on the fly by Babel — no build step or project config. JSX uses Babel's automatic runtime, so `react` must be installed.
 - Zed registers `JavaScript`, `TypeScript`, `TSX`, and `Python` (JSX files are handled as JavaScript). VS Code activates on the language IDs above.
 
+### Planned language runtimes
+
+A 2026-12-26 audit of npm/WebAssembly runtimes is in **[docs/RUNTIME-AUDIT.md](docs/RUNTIME-AUDIT.md)**. Short version — none of these are shipped yet:
+
+- **Next up:** Pyodide as an optional Python fallback, Lua via `wasmoon`, C/C++ via `@live-codes/clang-wasm` (real Clang 22), and Java via `@live-codes/java-wasm` (real `javac` + TeaVM; needs a Node worker wrapper). Compiled languages start console-only.
+- **Experimental:** Rust via Miri — real std-only Rust, but a large download, Node wrapper, and license clarification are needed first.
+- **Not yet:** Go has no drop-in npm/WASM runtime (system `go run` later); Ruby's WASM build is ~93 MB; PHP's Node WASM build is GPL.
+- **Plan:** download runtime assets on first use, verify checksums, and cache them under `~/.easylog/runtimes/` — never embed them in the VSIX or Zed WASM. JS/TS remain native, and system Python stays primary.
+
 ## Quick start
 
 ### Requirements
