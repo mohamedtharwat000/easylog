@@ -281,6 +281,19 @@ test("compileErrorEvents groups diagnostics, strips instrumentation, and maps to
   assert.equal(ansi[0].line, 0);
   assert.equal(ansi[0].preview, "error: bad");
 
+  // Clang and GCC on Windows emit drive-letter paths; the drive colon must not
+  // be mistaken for the line-number separator.
+  const windows = compileErrorEvents(
+    "C:\\Users\\Ada\\AppData\\Local\\Temp\\easylog-c-1\\main.c:4:9: error: use of undeclared identifier 'x'\r\n" +
+      "    4 |   int y = x;\r\n" +
+      "      |           ^\r\n" +
+      "1 error generated.\r\n",
+  );
+  assert.equal(windows.length, 1);
+  assert.equal(windows[0].line, 3);
+  assert.equal(windows[0].preview, "error: use of undeclared identifier 'x'");
+  assert.match(windows[0].text, /^C:\\Users\\Ada\\AppData/);
+
   const fallback = compileErrorEvents("linker exploded");
   assert.equal(fallback.length, 1);
   assert.equal(fallback[0].preview, "Compilation failed");
@@ -347,6 +360,61 @@ test("resolveSystemTool validates candidates, reports broken overrides, and neve
     assert.equal(invalidOverride.ok, false);
     assert.equal(invalidOverride.configured, true);
     assert.match(invalidOverride.error, /not a working test tool/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("resolveSystemTool appends .exe on Windows for PATH discovery and overrides", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "easylog-tool-win-"));
+  try {
+    const clang = makeExecutable(dir, "clang.exe", "#!/bin/sh\necho clang 1.0\n");
+    const validate = () => true;
+    const base = {
+      envName: "EASYLOG_CC",
+      label: "C compiler",
+      missingMessage: "no C compiler",
+      validate,
+      platform: "win32" as const,
+    };
+
+    const discovered = resolveSystemTool({
+      ...base,
+      names: ["clang", "gcc", "cc"],
+      env: { PATH: dir },
+    });
+    assert.deepEqual(discovered, { ok: true, command: clang });
+
+    const alreadySuffixed = resolveSystemTool({
+      ...base,
+      names: ["clang.exe", "gcc.exe"],
+      env: { PATH: dir },
+    });
+    assert.deepEqual(alreadySuffixed, { ok: true, command: clang }, "names ending in .exe are not doubled");
+
+    const overrideWithoutExtension = resolveSystemTool({
+      ...base,
+      names: ["clang"],
+      env: { PATH: "", EASYLOG_CC: path.join(dir, "clang") },
+    });
+    assert.deepEqual(overrideWithoutExtension, { ok: true, command: clang });
+
+    const missing = resolveSystemTool({
+      ...base,
+      names: ["gcc", "cc"],
+      env: { PATH: dir },
+    });
+    assert.equal(missing.ok, false);
+
+    const posix = resolveSystemTool({
+      ...base,
+      platform: "linux",
+      names: ["clang"],
+      env: { PATH: dir },
+      // Ignore system compilers in the extra macOS/Linux search directories.
+      validate: (command) => command.startsWith(dir + path.sep),
+    });
+    assert.equal(posix.ok, false, "Windows .exe files are not picked up on POSIX");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

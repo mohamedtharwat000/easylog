@@ -7,6 +7,8 @@ import os from "node:os";
 import path from "node:path";
 import type { TestContext } from "node:test";
 
+import { createPauseStore } from "../../shared/pause";
+
 const SCRIPT = path.join(__dirname, "..", "..", "bin", "easylog-toggle");
 
 function setup(t: TestContext): { root: string; project: string; pauseDir: string } {
@@ -20,7 +22,8 @@ function setup(t: TestContext): { root: string; project: string; pauseDir: strin
 
 function runToggle(pauseDir: string, args: string[]) {
   const env = { ...process.env, EASYLOG_PAUSE_DIR: pauseDir };
-  return spawnSync("/bin/sh", [SCRIPT, ...args], { env, encoding: "utf8" });
+  // Node runs the CLI the same way on macOS, Linux, and Windows.
+  return spawnSync(process.execPath, [SCRIPT, ...args], { env, encoding: "utf8" });
 }
 
 function marker(pauseDir: string, canonicalPath: string): string {
@@ -135,9 +138,47 @@ test("easylog-toggle respects EASYLOG_DISABLED_FILE", (t) => {
   const { root, pauseDir } = setup(t);
   const custom = path.join(root, "custom-off");
   const env = { ...process.env, EASYLOG_PAUSE_DIR: pauseDir, EASYLOG_DISABLED_FILE: custom };
-  const off = spawnSync("/bin/sh", [SCRIPT, "stop-global"], { env, encoding: "utf8" });
+  const off = spawnSync(process.execPath, [SCRIPT, "stop-global"], { env, encoding: "utf8" });
   assert.equal(off.status, 0, off.stderr);
   assert.ok(fs.existsSync(custom));
+});
+
+test("the CLI and the server share the same marker hash", (t) => {
+  const { project, pauseDir } = setup(t);
+  // Use the real path so only the hash normalization differs.
+  const file = path.join(fs.realpathSync(project), "shared.ts");
+  fs.writeFileSync(file, "const x = 1;\n", "utf8");
+
+  const started = runToggle(pauseDir, ["start-file", file]);
+  assert.equal(started.status, 0, started.stderr);
+  const store = createPauseStore({ EASYLOG_PAUSE_DIR: pauseDir });
+  assert.equal(store.fileOverride(file), "start");
+  assert.equal(store.isPaused(file), false);
+
+  const stopped = runToggle(pauseDir, ["stop-file", file]);
+  assert.equal(stopped.status, 0, stopped.stderr);
+  assert.equal(store.fileOverride(file), "stop");
+  assert.equal(store.isPaused(file), true);
+});
+
+test("Windows marker hashes ignore drive-letter and folder casing", (t) => {
+  const { project, pauseDir } = setup(t);
+  const dir = fs.realpathSync(project);
+  const file = path.join(dir, "MixedCase.ts");
+  fs.writeFileSync(file, "const x = 1;\n", "utf8");
+  const canonical = path.join(dir, "MixedCase.ts");
+  const expected = crypto
+    .createHash("sha256")
+    .update(canonical.toLowerCase(), "utf8")
+    .digest("hex")
+    .slice(0, 32);
+
+  const windowsStore = createPauseStore({ EASYLOG_PAUSE_DIR: pauseDir }, "win32");
+  windowsStore.startFile(file);
+  assert.equal(fs.readFileSync(path.join(pauseDir, expected), "utf8"), "start\n");
+  // Lookups with different casing (e.g. the other editor) find the same marker.
+  assert.equal(windowsStore.fileOverride(file.replace("MixedCase", "mixedcase")), "start");
+  assert.equal(windowsStore.isPaused(file), false);
 });
 
 test("easylog-toggle rejects missing, extra, or legacy arguments", (t) => {
@@ -160,9 +201,13 @@ test("easylog-toggle rejects missing, extra, or legacy arguments", (t) => {
   }
 });
 
-test("easylog-toggle script is executable", () => {
-  assert.ok(fs.statSync(SCRIPT).mode & 0o111, "bin/easylog-toggle should have an executable bit");
+test("easylog-toggle is runnable directly on POSIX and through node everywhere", () => {
   const env = { ...process.env, EASYLOG_PAUSE_DIR: path.join(os.tmpdir(), "easylog-toggle-unused") };
-  const result = spawnSync(SCRIPT, [], { env, encoding: "utf8" });
-  assert.match(result.stderr, /usage/);
+  if (process.platform !== "win32") {
+    assert.ok(fs.statSync(SCRIPT).mode & 0o111, "bin/easylog-toggle should have an executable bit");
+    const direct = spawnSync(SCRIPT, [], { env, encoding: "utf8" });
+    assert.match(direct.stderr, /usage/);
+  }
+  const viaNode = spawnSync(process.execPath, [SCRIPT], { env, encoding: "utf8" });
+  assert.match(viaNode.stderr, /usage/);
 });

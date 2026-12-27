@@ -1,71 +1,103 @@
-#!/bin/sh
-# Explicitly start or stop EasyLog live evaluation.
-#
-# Usage:
-#   easylog-toggle start-file <file>   run this file, even if stopped globally
-#   easylog-toggle stop-file <file>    stop this file
-#   easylog-toggle start-global        run everything and clear file overrides
-#   easylog-toggle stop-global         stop everything and clear file overrides
-#
-# The language server watches small marker files, so the state persists across
-# editor restarts and is shared between Zed and VS Code.
-set -eu
+#!/usr/bin/env node
+/**
+ * Explicitly start or stop EasyLog live evaluation.
+ *
+ * Usage (macOS, Linux, Windows; needs Node.js 20+):
+ *   easylog-toggle start-file <file>   run this file, even if stopped globally
+ *   easylog-toggle stop-file <file>    stop this file
+ *   easylog-toggle start-global        run everything and clear file overrides
+ *   easylog-toggle stop-global         stop everything and clear file overrides
+ *
+ * The language server watches small marker files, so the state persists across
+ * editor restarts and is shared between Zed and VS Code.
+ *
+ * Marker layout and the canonical-path hash must stay in sync with
+ * shared/pause.ts (`createPauseStore`).
+ */
+"use strict";
 
-pause_dir="${EASYLOG_PAUSE_DIR:-$HOME/.easylog/paused}"
-disabled_file="${EASYLOG_DISABLED_FILE:-$(dirname "$pause_dir")/disabled}"
+const crypto = require("node:crypto");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
 
-usage() {
-  echo "usage: easylog-toggle start-file <file> | stop-file <file> | start-global | stop-global" >&2
-  exit 2
+const USAGE =
+  "usage: easylog-toggle start-file <file> | stop-file <file> | start-global | stop-global";
+
+function envPath(name, fallback) {
+  const value = process.env[name];
+  return typeof value === "string" && value.trim() ? value.trim() : fallback;
 }
 
-file_hash() {
-  file="$1"
-  # The server hashes the same canonical form: real path of the parent folder
-  # plus the file name (resolves e.g. /var -> /private/var on macOS).
-  dir=$(cd "$(dirname "$file")" 2>/dev/null && pwd -P) || dir=$(dirname "$file")
-  canonical="$dir/$(basename "$file")"
-  if command -v shasum >/dev/null 2>&1; then
-    printf '%s' "$canonical" | shasum -a 256 | cut -c1-32
-  elif command -v sha256sum >/dev/null 2>&1; then
-    printf '%s' "$canonical" | sha256sum | cut -c1-32
-  else
-    echo "easylog-toggle: need shasum or sha256sum on PATH" >&2
-    exit 1
-  fi
+const pauseDir = envPath("EASYLOG_PAUSE_DIR", path.join(os.homedir(), ".easylog", "paused"));
+const disabledFile = envPath("EASYLOG_DISABLED_FILE", path.join(path.dirname(pauseDir), "disabled"));
+
+/** Same canonical form as shared/pause.ts: real parent folder + file name. */
+function canonicalPath(filename) {
+  const resolved = path.resolve(filename);
+  let canonical;
+  try {
+    // Resolves e.g. /var -> /private/var on macOS.
+    canonical = path.join(fs.realpathSync(path.dirname(resolved)), path.basename(resolved));
+  } catch {
+    // Directory unavailable (e.g. a file that has not been saved yet).
+    canonical = resolved;
+  }
+  // Windows paths are case-insensitive; normalize so every editor and the CLI
+  // agree on one marker regardless of drive-letter or folder casing.
+  return process.platform === "win32" ? canonical.toLowerCase() : canonical;
 }
 
-[ "$#" -ge 1 ] || usage
+function fileHash(filename) {
+  return crypto.createHash("sha256").update(canonicalPath(filename), "utf8").digest("hex").slice(0, 32);
+}
 
-case "$1" in
-  start-global)
-    [ "$#" -eq 1 ] || usage
-    rm -rf "$pause_dir"
-    rm -f "$disabled_file"
-    echo "EasyLog started globally"
-    ;;
-  stop-global)
-    [ "$#" -eq 1 ] || usage
-    mkdir -p "$(dirname "$disabled_file")"
-    : > "$disabled_file"
-    rm -rf "$pause_dir"
-    echo "EasyLog stopped globally"
-    ;;
-  start-file|stop-file)
-    [ "$#" -eq 2 ] && [ -n "$2" ] || usage
-    file="$2"
-    hash=$(file_hash "$file")
-    mkdir -p "$pause_dir"
-    marker="$pause_dir/$hash"
-    if [ "$1" = "start-file" ]; then
-      printf 'start\n' > "$marker"
-      echo "EasyLog started for $file"
-    else
-      printf 'stop\n' > "$marker"
-      echo "EasyLog stopped for $file"
-    fi
-    ;;
-  *)
-    usage
-    ;;
-esac
+function fail(message, code) {
+  console.error(message);
+  process.exit(code);
+}
+
+function main(argv) {
+  const action = argv[0];
+  const rest = argv.slice(1);
+  if (!action) fail(USAGE, 2);
+
+  if (action === "start-global" || action === "stop-global") {
+    if (rest.length !== 0) fail(USAGE, 2);
+    if (action === "start-global") {
+      fs.rmSync(pauseDir, { recursive: true, force: true });
+      fs.rmSync(disabledFile, { force: true });
+      console.log("EasyLog started globally");
+    } else {
+      fs.mkdirSync(path.dirname(disabledFile), { recursive: true });
+      fs.writeFileSync(disabledFile, "");
+      fs.rmSync(pauseDir, { recursive: true, force: true });
+      console.log("EasyLog stopped globally");
+    }
+    return;
+  }
+
+  if (action === "start-file" || action === "stop-file") {
+    if (rest.length !== 1 || !rest[0]) fail(USAGE, 2);
+    const file = rest[0];
+    fs.mkdirSync(pauseDir, { recursive: true });
+    const marker = path.join(pauseDir, fileHash(file));
+    if (action === "start-file") {
+      fs.writeFileSync(marker, "start\n");
+      console.log(`EasyLog started for ${file}`);
+    } else {
+      fs.writeFileSync(marker, "stop\n");
+      console.log(`EasyLog stopped for ${file}`);
+    }
+    return;
+  }
+
+  fail(USAGE, 2);
+}
+
+try {
+  main(process.argv.slice(2));
+} catch (error) {
+  console.error(`easylog-toggle: ${error instanceof Error ? error.message : String(error)}`);
+  process.exit(1);
+}

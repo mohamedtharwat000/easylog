@@ -127,7 +127,7 @@ shared/dialog.ts             Shared hover/diagnostic Markdown formatting and typ
 shared/document.ts           Shared document path resolution
 shared/languages.ts          Shared language catalog (ids, extensions, display names)
 shared/pause.ts              Shared per-file start/stop overrides and global stop switch
-bin/easylog-toggle           Shell CLI for the four start/stop tasks (Zed tasks call it)
+bin/easylog-toggle           Node.js CLI for the four start/stop tasks (Zed tasks call it)
 examples/                    Small demo files (JS, TS, imports)
 vscode/extension.ts          VS Code adapter: server lifecycle, document sync, commands, copy action
 vscode/view.ts               VS Code diagnostics, inline previews, hover, copy support

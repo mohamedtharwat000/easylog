@@ -60,7 +60,7 @@ function makePauseDir(t: TestContext): string {
 }
 
 function pauseCli(pauseDir: string, ...args: string[]): string {
-  return execFileSync("/bin/sh", [PAUSE_SCRIPT, ...args], {
+  return execFileSync(process.execPath, [PAUSE_SCRIPT, ...args], {
     env: { ...process.env, EASYLOG_PAUSE_DIR: pauseDir },
     encoding: "utf8",
   });
@@ -562,6 +562,40 @@ test("transforms and runs TSX with a JSX runtime", async (t) => {
     'console.log(element.type, element.props.className, element.props.children);',
   ].join("\n");
   const uri = client.didOpen(file, source);
+
+  const snapshot = await client.waitForDiagnostics(uri, (diags) => diags.length === 3);
+  const element = requireDiagnostic(snapshot, 1);
+  assert.equal(
+    element.message.split("\n")[0],
+    "element = { type: 'h1', props: { className: 'title', children: [ 'Hello ', 'Zed' ] } }",
+  );
+  const log = requireDiagnostic(snapshot, 2);
+  assert.equal(log.message.split("\n")[0], "h1 title [ 'Hello ', 'Zed' ]");
+});
+
+test("transforms and runs JSX (.jsx / javascriptreact) with a JSX runtime", async (t) => {
+  const files = {
+    "node_modules/react/package.json": JSON.stringify({
+      name: "react",
+      version: "0.0.0",
+      main: "index.js",
+    }),
+    "node_modules/react/index.js":
+      'module.exports = { createElement: () => { throw new Error("classic runtime should not be used"); } };\n',
+    "node_modules/react/jsx-runtime.js":
+      'function jsx(type, props) { return { type, props }; }\nmodule.exports = { jsx, jsxs: jsx, Fragment: Symbol.for("react.fragment") };\n',
+  };
+  const { client, project } = await withClient(t, {
+    files,
+    initializationOptions: { debounceMs: 30 },
+  });
+  const file = path.join(project, "component.jsx");
+  const source = [
+    'const name = "Zed";',
+    'const element = <h1 className="title">Hello {name}</h1>;',
+    "console.log(element.type, element.props.className, element.props.children);",
+  ].join("\n");
+  const uri = client.didOpen(file, source, { languageId: "javascriptreact" });
 
   const snapshot = await client.waitForDiagnostics(uri, (diags) => diags.length === 3);
   const element = requireDiagnostic(snapshot, 1);

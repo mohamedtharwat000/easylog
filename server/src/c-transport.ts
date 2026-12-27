@@ -107,7 +107,10 @@ function isCompiler(command: string): boolean {
 function sourceFileName(language: CLanguage, filename: unknown): string {
   const fallback = COMPILERS[language].fileName;
   const base = path.basename(String(filename || "")).replace(/[^A-Za-z0-9._-]/g, "_");
-  const expected = language === "cpp" ? /\.(cpp|cc|cxx|c\+\+|hpp|hh|hxx)$/i : /\.(c|h)$/i;
+  const expected =
+    language === "cpp"
+      ? /\.(cpp|cc|cxx|c\+\+|hpp|hh|hxx|h\+\+|ipp|tpp)$/i
+      : /\.(c|h)$/i;
   return base && expected.test(base) ? base : fallback;
 }
 

@@ -28,7 +28,7 @@ This section is a complete walkthrough for shipping EasyLog to the **VS Code Mar
    ```sh
    npm --prefix server ci
    npm run typecheck
-   npm test                 # 105 server unit + LSP integration tests
+   npm test                 # 109 server unit + LSP integration tests
    npm run test:vscode      # 10 VS Code integration tests (needs local VS Code)
    npm run build
    cargo build --release --target wasm32-wasip2

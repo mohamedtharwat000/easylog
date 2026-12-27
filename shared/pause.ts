@@ -42,7 +42,10 @@ function positiveNumber(value: unknown, fallback: number): number {
  * stopped globally. Global actions clear every per-file override, which keeps
  * them idempotent and avoids stale markers acting like locks.
  */
-export function createPauseStore(env: NodeJS.ProcessEnv = process.env): PauseStore {
+export function createPauseStore(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): PauseStore {
   const pauseDir = envPath(env, "EASYLOG_PAUSE_DIR", path.join(os.homedir(), ".easylog", "paused"));
   const disabledFile = envPath(
     env,
@@ -62,8 +65,18 @@ export function createPauseStore(env: NodeJS.ProcessEnv = process.env): PauseSto
     }
   }
 
+  function normalizeForHash(value: string): string {
+    // Windows paths are case-insensitive; normalize so drive-letter and folder
+    // casing differences between editors and the CLI share one marker.
+    return platform === "win32" ? value.toLowerCase() : value;
+  }
+
   function markerPath(canonical: string): string {
-    const key = crypto.createHash("sha256").update(canonical, "utf8").digest("hex").slice(0, 32);
+    const key = crypto
+      .createHash("sha256")
+      .update(normalizeForHash(canonical), "utf8")
+      .digest("hex")
+      .slice(0, 32);
     return path.join(pauseDir, key);
   }
 

@@ -78,12 +78,31 @@ export function probeCommand(
   }
 }
 
+/**
+ * Candidate file names for one PATH entry. Windows executables carry a
+ * `.exe` suffix, so `clang` must also be tried as `clang.exe` (and an override
+ * written as `C:\LLVM\bin\clang` as `clang.exe`).
+ */
+function executableCandidates(name: string, platform: NodeJS.Platform): string[] {
+  if (platform !== "win32") return [name];
+  if (/\.(exe|cmd|bat|com)$/i.test(name)) return [name];
+  return [`${name}.exe`, name];
+}
+
 export function resolveSystemTool(options: ResolveToolOptions): ToolResolution {
   const env = options.env ?? process.env;
   const platform = options.platform ?? process.platform;
   const configured = String(env[options.envName] || "").trim();
   if (configured) {
-    const candidate = fs.existsSync(configured) ? path.resolve(configured) : configured;
+    let candidate = configured;
+    if (fs.existsSync(configured)) {
+      candidate = path.resolve(configured);
+    } else if (platform === "win32") {
+      const withExtension = executableCandidates(configured, platform).find((entry) =>
+        fs.existsSync(entry),
+      );
+      if (withExtension) candidate = path.resolve(withExtension);
+    }
     if (!isExecutableFile(candidate)) {
       return {
         ok: false,
@@ -103,9 +122,11 @@ export function resolveSystemTool(options: ResolveToolOptions): ToolResolution {
 
   for (const directory of searchDirectories(env, platform)) {
     for (const name of options.names) {
-      const candidate = path.join(directory, name);
-      if (!isExecutableFile(candidate)) continue;
-      if (options.validate(candidate)) return { ok: true, command: candidate };
+      for (const candidateName of executableCandidates(name, platform)) {
+        const candidate = path.join(directory, candidateName);
+        if (!isExecutableFile(candidate)) continue;
+        if (options.validate(candidate)) return { ok: true, command: candidate };
+      }
     }
   }
   return { ok: false, configured: false, error: options.missingMessage };

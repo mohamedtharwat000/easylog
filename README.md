@@ -76,7 +76,7 @@ EasyLog uses at most two runtimes per language: the system interpreter or compil
 
 - **Editor:** Zed 1.33.0+ (extension API `0.7.0`) **or** VS Code 1.90.0+.
 - **Node.js 20+** for Zed (Zed's managed runtime is preferred; otherwise `node` on `PATH`). VS Code uses its own built-in runtime.
-- **Optional system runtimes:** Python 3 (`python3`, then `python`), Lua 5.2+ (`lua`, `lua5.4`, `lua5.3`), and Clang or GCC (`clang`/`gcc`/`cc`, `clang++`/`g++`/`c++`). When one is missing, the matching WebAssembly fallback is downloaded on first use (override with `EASYLOG_PYTHON`, `EASYLOG_LUA`, `EASYLOG_CC`, `EASYLOG_CXX`).
+- **Optional system runtimes:** Python 3 (`python3`, then `python`), Lua 5.2+ (`lua`, `lua5.4`, `lua5.3`), and Clang or GCC (`clang`/`gcc`/`cc`, `clang++`/`g++`/`c++`). On Windows these are found as `python.exe` / `python3.exe` (or the `py -3` launcher), `lua.exe`, and `clang.exe` / `gcc.exe` etc. on `PATH`; MSVC `cl.exe` is not used. When one is missing, the matching WebAssembly fallback is downloaded on first use (override with `EASYLOG_PYTHON`, `EASYLOG_LUA`, `EASYLOG_CC`, `EASYLOG_CXX`).
 - **Building from source:** Node.js 20+ with npm; for Zed also Rust with the `wasm32-wasip2` target.
 
 ### VS Code
@@ -264,8 +264,8 @@ All four actions are idempotent. A per-file override wins over the global switch
 - `~/.easylog/disabled` — present while the global switch is stopped.
 
 - **VS Code:** all four commands are in the Command Palette: `easylog.startCurrentFile`, `easylog.stopCurrentFile`, `easylog.startGlobal`, `easylog.stopGlobal`.
-- **Zed:** the actions are **Zed tasks** (Zed 1.33 cannot register palette commands), added to `~/.config/zed/tasks.json`; they call `bin/easylog-toggle`.
-- **Terminal:** `/path/to/easylog/bin/easylog-toggle start-file /path/to/file.ts` (also `stop-file`, `start-global`, `stop-global`).
+- **Zed:** the actions are **Zed tasks** (Zed 1.33 cannot register palette commands), added to `~/.config/zed/tasks.json`; they run `node /path/to/easylog/bin/easylog-toggle` and work on macOS, Windows, and Linux.
+- **Terminal:** `node /path/to/easylog/bin/easylog-toggle start-file /path/to/file.ts` (also `stop-file`, `start-global`, `stop-global`; on macOS/Linux the script can also be run directly).
 
 Full Zed task JSON, optional keybindings, environment variables, and the Zed binary override are in **[docs/EDITOR-NOTES.md](docs/EDITOR-NOTES.md)**.
 
@@ -320,7 +320,7 @@ The full request pipeline, project tree, adapter interfaces, and a step-by-step 
 ```sh
 npm --prefix server ci
 npm run typecheck
-npm test                 # 105 server unit + LSP integration tests
+npm test                 # 109 server unit + LSP integration tests
 npm run test:vscode      # 10 VS Code integration tests (needs local VS Code)
 npm run build
 npm run package          # produces easylog-0.1.0.vsix
@@ -343,7 +343,7 @@ Before the first release, run the full test suite and builds, then keep the vers
 - EasyLog executes your open file locally with your user permissions — open only trusted code. It is disabled in VS Code Restricted Mode. EasyLog itself sends no telemetry and requires no account.
 - Requires Node.js (bundled with VS Code, or Zed's runtime). Python 3, Lua 5.2+, and Clang/GCC are preferred when installed; without them the matching WebAssembly fallback is downloaded once into `~/.easylog/runtimes/` (network access required for that first run). JSX requires `react` in the project.
 - C/C++ scratchpads compile and run a single source file with the system standard library headers available on your machine; the Clang WASM fallback uses its bundled sysroot. Project build systems and extra link flags are not supported yet.
-- Experimental project; official support targets Zed 1.33+ on macOS/Linux (Zed tasks need `/bin/sh` and `shasum`/`sha256sum`) and VS Code 1.90+. Syntax coverage beyond Babel/TypeScript, standard Python, Lua 5.4, and C17/C++17 is intentionally minimal.
+- Experimental project; official support targets Zed 1.33+ and VS Code 1.90+ on macOS, Windows, and Linux. Syntax coverage beyond Babel/TypeScript, standard Python, Lua 5.4, and C17/C++17 is intentionally minimal.
 
 ## FAQ
 

@@ -33,58 +33,58 @@ Zed 1.33's extension API cannot register new entries in the command palette, so 
 - `EasyLog: Start Globally`
 - `EasyLog: Stop Globally`
 
-The tasks are defined in `~/.config/zed/tasks.json` and call the small shell CLI `bin/easylog-toggle` from this repository. On a new machine, add them yourself (on this machine they are already configured). If the repository is not at `/absolute/path/to/easylog`, update the paths. The tasks run only on macOS/Linux because they need `/bin/sh` and `shasum` or `sha256sum`.
+The tasks are defined in `~/.config/zed/tasks.json` and call `bin/easylog-toggle`, a small Node.js CLI in this repository. They work on macOS, Windows, and Linux: Zed runs `node` and passes `$ZED_FILE` as a separate argument, so no shell, `shasum`, or special quoting is needed. On a new machine, add them yourself (on this machine they are already configured). If the repository is not at `/absolute/path/to/easylog`, update the path. On Windows, forward slashes work too, e.g. `C:/Users/you/easylog/bin/easylog-toggle`. If `node` is not on your `PATH`, use the absolute path to your Node.js executable as `command` (Zed's own Node runtime works).
 
 ```json
 [
   {
     "label": "EasyLog: Start on Current File",
-    "command": "sh \"/absolute/path/to/easylog/bin/easylog-toggle\" start-file \"$ZED_FILE\"",
+    "command": "node",
+    "args": ["/absolute/path/to/easylog/bin/easylog-toggle", "start-file", "$ZED_FILE"],
     "reveal": "never",
     "hide": "always",
     "use_new_terminal": true,
     "allow_concurrent_runs": true,
-    "shell": { "program": "sh" },
     "show_summary": false,
     "show_command": false
   },
   {
     "label": "EasyLog: Stop on Current File",
-    "command": "sh \"/absolute/path/to/easylog/bin/easylog-toggle\" stop-file \"$ZED_FILE\"",
+    "command": "node",
+    "args": ["/absolute/path/to/easylog/bin/easylog-toggle", "stop-file", "$ZED_FILE"],
     "reveal": "never",
     "hide": "always",
     "use_new_terminal": true,
     "allow_concurrent_runs": true,
-    "shell": { "program": "sh" },
     "show_summary": false,
     "show_command": false
   },
   {
     "label": "EasyLog: Start Globally",
-    "command": "sh \"/absolute/path/to/easylog/bin/easylog-toggle\" start-global",
+    "command": "node",
+    "args": ["/absolute/path/to/easylog/bin/easylog-toggle", "start-global"],
     "reveal": "never",
     "hide": "always",
     "use_new_terminal": true,
     "allow_concurrent_runs": true,
-    "shell": { "program": "sh" },
     "show_summary": false,
     "show_command": false
   },
   {
     "label": "EasyLog: Stop Globally",
-    "command": "sh \"/absolute/path/to/easylog/bin/easylog-toggle\" stop-global",
+    "command": "node",
+    "args": ["/absolute/path/to/easylog/bin/easylog-toggle", "stop-global"],
     "reveal": "never",
     "hide": "always",
     "use_new_terminal": true,
     "allow_concurrent_runs": true,
-    "shell": { "program": "sh" },
     "show_summary": false,
     "show_command": false
   }
 ]
 ```
 
-To bypass the task picker, bind the four tasks directly in `~/.config/zed/keymap.json` (pick shortcuts you do not already use):
+To bypass the task picker, bind the four tasks directly in `~/.config/zed/keymap.json` (pick shortcuts you do not already use). The snippet uses macOS modifiers; on Windows and Linux use `ctrl-alt-shift-1` through `ctrl-alt-shift-4` instead:
 
 ```json
 [
@@ -125,11 +125,13 @@ Optional keyboard shortcuts in `keybindings.json`:
 The same state can be controlled from any shell. The CLI is what the Zed tasks call:
 
 ```sh
-/path/to/easylog/bin/easylog-toggle start-file /absolute/path/to/file.ts
-/path/to/easylog/bin/easylog-toggle stop-file /absolute/path/to/file.ts
-/path/to/easylog/bin/easylog-toggle start-global
-/path/to/easylog/bin/easylog-toggle stop-global
+node /path/to/easylog/bin/easylog-toggle start-file /absolute/path/to/file.ts
+node /path/to/easylog/bin/easylog-toggle stop-file /absolute/path/to/file.ts
+node /path/to/easylog/bin/easylog-toggle start-global
+node /path/to/easylog/bin/easylog-toggle stop-global
 ```
+
+On macOS and Linux the script is also executable directly (`/path/to/easylog/bin/easylog-toggle start-file …`). On Windows use `node C:\path\to\easylog\bin\easylog-toggle start-file C:\path\to\file.ts`.
 
 All front ends share `~/.easylog/paused/` and `~/.easylog/disabled`, so starting or stopping a file from Zed is immediately seen by VS Code and vice versa. `EASYLOG_PAUSE_DIR` and `EASYLOG_DISABLED_FILE` override the marker locations.
 
@@ -220,10 +222,13 @@ Each language uses the system runtime when one is found and exactly one pinned W
 
 | Language | System runtime discovery order | Fallback | Override |
 | --- | --- | --- | --- |
-| Python | `python3`, `python` on `PATH`, then `/opt/homebrew/bin`, `/usr/local/bin`, `/opt/local/bin`, `/usr/bin` | Pyodide (`pyodide@314.0.8`) | `EASYLOG_PYTHON` |
-| Lua | `lua`, `lua5.4`, `lua54`, `lua5.3`, `lua53` (needs Lua 5.2+; verified with `lua -v`) | wasmoon (`wasmoon@1.16.0`) | `EASYLOG_LUA` |
-| C | `clang`, `gcc`, `cc` (verified with `--version`) | Clang WASM (`@live-codes/clang-wasm@0.3.0`) | `EASYLOG_CC` |
-| C++ | `clang++`, `g++`, `c++` (verified with `--version`) | Clang WASM (`@live-codes/clang-wasm@0.3.0`) | `EASYLOG_CXX` |
+| Python | `python3`, `python` on `PATH` (Windows: `python.exe`, `python3.exe`, then the `py -3` launcher), then `/opt/homebrew/bin`, `/usr/local/bin`, `/opt/local/bin`, `/usr/bin` on macOS/Linux | Pyodide (`pyodide@314.0.8`) | `EASYLOG_PYTHON` |
+| Lua | `lua`, `lua5.4`, `lua54`, `lua5.3`, `lua53` (Windows: `.exe` names; needs Lua 5.2+; verified with `lua -v`) | wasmoon (`wasmoon@1.16.0`) | `EASYLOG_LUA` |
+| C | `clang`, `gcc`, `cc` (Windows: `.exe` names; verified with `--version`) | Clang WASM (`@live-codes/clang-wasm@0.3.0`) | `EASYLOG_CC` |
+| C++ | `clang++`, `g++`, `c++` (Windows: `.exe` names; verified with `--version`) | Clang WASM (`@live-codes/clang-wasm@0.3.0`) | `EASYLOG_CXX` |
+
+- **Windows:** system runtimes are discovered on `PATH` as `.exe` files (`python.exe`, `lua.exe`, `clang.exe`, `gcc.exe`, `clang++.exe`, `g++.exe`, …). An override may omit `.exe` (`EASYLOG_CC=C:\LLVM\bin\clang`). MSVC `cl.exe` is not used; install Clang or GCC (for example LLVM or MSYS2/MinGW) or let the Clang WASM fallback run.
+- **macOS/Linux:** the extra `/opt/homebrew/bin`, `/usr/local/bin`, `/opt/local/bin`, and `/usr/bin` directories are searched after `PATH`.
 
 - Fallback packages are downloaded from npm on first use, checked against pinned SHA-512 hashes, and unpacked into `~/.easylog/runtimes/<id>/<version>/`. Both editors share the cache, and later runs work offline. `EASYLOG_RUNTIME_DIR` moves the cache root.
 - Fallback runtimes execute in a forked Node worker (`server/dist/easylog-worker.cjs`). While a worker is loading or compiling, the server answers heartbeats on its behalf; once user code starts, the normal `syncTimeoutMs` watchdog applies, and the worker is killed with `SIGKILL` if it stops responding.
