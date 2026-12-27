@@ -15,6 +15,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { goEvents } from "../go-output";
+import { instrumentGo } from "../go-instrument";
 import { ensureWorkerRuntime, importFromFile } from "./context";
 import type { WorkerContext, WorkerRunMessage } from "./context";
 
@@ -61,7 +62,9 @@ export async function runGo(message: WorkerRunMessage, ctx: WorkerContext): Prom
   const stdout: Uint8Array[] = [];
   const stderr: Uint8Array[] = [];
 
-  const directory = new Map<string, any>([["main.go", new shim.File(encoder.encode(code))]]);
+  const directory = new Map<string, any>([
+    ["main.go", new shim.File(encoder.encode(instrumentGo(code)))],
+  ]);
   const fds = [
     new shim.OpenFile(new shim.File(encoder.encode(input))),
     new shim.ConsoleStdout((bytes: Uint8Array) => stdout.push(bytes)),

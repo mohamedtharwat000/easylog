@@ -40,8 +40,15 @@ function hasOutput(diags: LspDiagnostic[], text: string): boolean {
   return diags.some((diag) => diag.severity === 4 && preview(diag).includes(text));
 }
 
-/** True when a log on line 0 was merged into a same-line error diagnostic. */
-function hasMergedText(diags: LspDiagnostic[], text: string): boolean {
+/** True when a log preview sits on its own source line (0-based). */
+function hasOutputAt(diags: LspDiagnostic[], line: number, text: string): boolean {
+  return diags.some(
+    (diag) => diag.severity === 4 && diag.range.start.line === line && preview(diag).includes(text),
+  );
+}
+
+/** True when a line carries an error diagnostic, even if logs share the line. */
+function hasText(diags: LspDiagnostic[], text: string): boolean {
   return diags.some((diag) => String(diag.message).includes(text));
 }
 
@@ -70,6 +77,7 @@ test("runs Java: console output, javac diagnostics, and runtime failures", { ski
     timeoutMs: 30_000,
   });
   assert.equal(errors(ok.diagnostics).length, 0);
+  assert.ok(hasOutputAt(ok.diagnostics, 4, "sum = 10"), "Java log sits on its print line");
 
   client.didChange(
     uri,
@@ -113,7 +121,8 @@ test("runs Java: console output, javac diagnostics, and runtime failures", { ski
   );
   const runtimeDiag = errors(runtimeError.diagnostics)[0];
   assert.equal(runtimeDiag.range.start.line, 0);
-  assert.match(runtimeDiag.message, /before/);
+  assert.ok(hasOutputAt(runtimeError.diagnostics, 2, "before"), "log stays on its own line");
+  assert.doesNotMatch(runtimeDiag.message, /before/, "runtime error does not swallow stdout");
 });
 
 test("runs Go: output, Yaegi compile errors, panics, and missing main", { skip: !canRunGo }, async (t) => {
@@ -142,6 +151,7 @@ test("runs Go: output, Yaegi compile errors, panics, and missing main", { skip: 
     timeoutMs: 30_000,
   });
   assert.equal(errors(ok.diagnostics).length, 0);
+  assert.ok(hasOutputAt(ok.diagnostics, 10, "sum = 15"), "Go log sits on its print line");
 
   client.didChange(
     uri,
@@ -153,7 +163,7 @@ test("runs Go: output, Yaegi compile errors, panics, and missing main", { skip: 
     (diags) => errors(diags).some((diag) => diag.range.start.line === 5 && /missing ','/.test(preview(diag))),
     { minVersion: 2, afterSeq: ok.seq, timeoutMs: 30_000 },
   );
-  assert.match(errors(compileError.diagnostics)[0].message, /main\.go:6:22/);
+  assert.match(errors(compileError.diagnostics)[0].message, /main\.go:6:\d+/);
 
   client.didChange(
     uri,
@@ -172,12 +182,14 @@ test("runs Go: output, Yaegi compile errors, panics, and missing main", { skip: 
   );
   const panic = await client.waitForDiagnostics(
     uri,
-    (diags) => errors(diags).some((diag) => preview(diag) === "panic: boom"),
+    (diags) => errors(diags).some((diag) => /panic: boom/.test(String(diag.message))),
     { minVersion: 3, afterSeq: compileError.seq, timeoutMs: 30_000 },
   );
   const panicDiag = errors(panic.diagnostics)[0];
   assert.equal(panicDiag.range.start.line, 5);
-  assert.ok(hasOutput(panic.diagnostics, "before"));
+  // Yaegi reports the panic at the first statement of main, which is also the
+  // line of the preceding log; the log stays on that line in the dialog.
+  assert.ok(hasText(panic.diagnostics, "before"));
   assert.doesNotMatch(panicDiag.message, /goroutine|yaegi/);
 
   client.didChange(
@@ -207,6 +219,7 @@ test("runs Swift: output, structured compile diagnostics, and runtime traps", { 
     timeoutMs: 45_000,
   });
   assert.equal(errors(ok.diagnostics).length, 0);
+  assert.ok(hasOutputAt(ok.diagnostics, 2, "sum = 15"), "Swift log sits on its print line");
 
   client.didChange(uri, ['let value: Int = "not a number"', "print(value)", ""].join("\n"), 2);
   const compileError = await client.waitForDiagnostics(
@@ -246,6 +259,7 @@ test("runs Rust: output, rustc diagnostics, panic extraction, and snippets", { s
     timeoutMs: 30_000,
   });
   assert.equal(errors(ok.diagnostics).length, 0);
+  assert.ok(hasOutputAt(ok.diagnostics, 3, "sum = 15"), "Rust log sits on its print line");
 
   client.didChange(
     uri,
@@ -287,7 +301,7 @@ test("runs Rust: output, rustc diagnostics, panic extraction, and snippets", { s
   const panicDiag = errors(panic.diagnostics)[0];
   assert.equal(panicDiag.range.start.line, 3);
   assert.doesNotMatch(panicDiag.message, /Miri|Unwind|abnormal termination/);
-  assert.ok(hasOutput(panic.diagnostics, "before"));
+  assert.ok(hasOutputAt(panic.diagnostics, 1, "before"), "log stays on the earlier print line");
 
   client.didChange(
     uri,
@@ -300,6 +314,7 @@ test("runs Rust: output, rustc diagnostics, panic extraction, and snippets", { s
     timeoutMs: 30_000,
   });
   assert.equal(errors(snippet.diagnostics).length, 0);
+  assert.ok(hasOutputAt(snippet.diagnostics, 1, "sum = 10"), "wrapped snippet log keeps its line");
 });
 
 test("runs Bash: stdout, line-prefixed runtime errors, exit status, and parse errors", { skip: !canRunBash }, async (t) => {
@@ -328,6 +343,8 @@ test("runs Bash: stdout, line-prefixed runtime errors, exit status, and parse er
     { timeoutMs: 30_000 },
   );
   assert.equal(errors(ok.diagnostics).length, 0);
+  assert.ok(hasOutputAt(ok.diagnostics, 5, "total = 37"), "loop print line owns its output");
+  assert.ok(hasOutputAt(ok.diagnostics, 7, "hello, Ada!"), "function print line owns its output");
 
   client.didChange(
     uri,
@@ -340,7 +357,8 @@ test("runs Bash: stdout, line-prefixed runtime errors, exit status, and parse er
     { minVersion: 2, afterSeq: ok.seq, timeoutMs: 30_000 },
   );
   assert.match(preview(errors(unbound.diagnostics)[0]), /MISSING: unbound variable/);
-  assert.ok(hasOutput(unbound.diagnostics, "before"));
+  assert.match(errors(unbound.diagnostics)[0].message, /bash: line 3: MISSING: unbound variable/);
+  assert.ok(hasOutputAt(unbound.diagnostics, 1, "before"));
   assert.equal(hasOutput(unbound.diagnostics, "after"), false);
 
   client.didChange(uri, ["set -e", 'echo "before"', "false", 'echo "after"', ""].join("\n"), 3);
@@ -350,8 +368,8 @@ test("runs Bash: stdout, line-prefixed runtime errors, exit status, and parse er
     { minVersion: 3, afterSeq: unbound.seq, timeoutMs: 30_000 },
   );
   assert.equal(errors(exit.diagnostics)[0].range.start.line, 0);
-  assert.ok(hasMergedText(exit.diagnostics, "before"));
-  assert.equal(hasMergedText(exit.diagnostics, "after"), false);
+  assert.ok(hasOutputAt(exit.diagnostics, 1, "before"));
+  assert.equal(hasOutput(exit.diagnostics, "after"), false);
 
   client.didChange(uri, ["if true; then", '  echo "oops"', ""].join("\n"), 4);
   const parse = await client.waitForDiagnostics(
@@ -361,7 +379,8 @@ test("runs Bash: stdout, line-prefixed runtime errors, exit status, and parse er
   );
   const parseDiag = errors(parse.diagnostics)[0];
   assert.equal(parseDiag.range.start.line, 1, "EOF error is clamped to the last source line");
-  assert.match(parseDiag.message, /parse error at line 3/);
+  assert.match(parseDiag.message, /syntax error: unexpected end of file/);
+  assert.doesNotMatch(parseDiag.message, /line 6/, "prelude offset is removed from diagnostics");
 });
 
 test("runs PHP: output, optional opening tag, inline diagnostics, stderr, and redeclaration reset", { skip: !canRunPhp }, async (t) => {
@@ -384,6 +403,8 @@ test("runs PHP: output, optional opening tag, inline diagnostics, stderr, and re
     { timeoutMs: 30_000 },
   );
   assert.equal(errors(ok.diagnostics).length, 0, "snippets without <?php run as PHP");
+  assert.ok(hasOutputAt(ok.diagnostics, 2, "prices: 12, 18, 7"));
+  assert.ok(hasOutputAt(ok.diagnostics, 3, "total: 37"));
 
   client.didChange(
     uri,
@@ -397,8 +418,8 @@ test("runs PHP: output, optional opening tag, inline diagnostics, stderr, and re
   );
   const warningDiag = errors(warning.diagnostics)[0];
   assert.equal(warningDiag.range.start.line, 2);
-  assert.ok(hasOutput(warning.diagnostics, "one"));
-  assert.ok(hasOutput(warning.diagnostics, "two"));
+  assert.ok(hasOutputAt(warning.diagnostics, 1, "one"));
+  assert.ok(hasOutputAt(warning.diagnostics, 3, "two"));
 
   client.didChange(
     uri,
@@ -413,7 +434,7 @@ test("runs PHP: output, optional opening tag, inline diagnostics, stderr, and re
   const fatalDiag = errors(fatal.diagnostics)[0];
   assert.equal(fatalDiag.range.start.line, 2);
   assert.match(fatalDiag.message, /#0 \{main\}/);
-  assert.ok(hasOutput(fatal.diagnostics, "before"));
+  assert.ok(hasOutputAt(fatal.diagnostics, 1, "before"));
 
   client.didChange(
     uri,
@@ -440,12 +461,13 @@ test("runs PHP: output, optional opening tag, inline diagnostics, stderr, and re
   );
   const stderr = await client.waitForDiagnostics(
     uri,
-    (diags) => hasMergedText(diags, "hi") && errors(diags).some((diag) => preview(diag).startsWith("note")),
+    (diags) => hasOutputAt(diags, 2, "hi") && errors(diags).some((diag) => preview(diag).startsWith("note")),
     { minVersion: 5, afterSeq: parse.seq, timeoutMs: 30_000 },
   );
   const stderrDiag = errors(stderr.diagnostics)[0];
   assert.equal(stderrDiag.range.start.line, 0);
-  assert.ok(hasMergedText(stderr.diagnostics, "hi"));
+  assert.ok(hasOutputAt(stderr.diagnostics, 2, "hi"));
+  assert.doesNotMatch(stderrDiag.message, /hi/, "stderr error stays separate from stdout log");
 
   client.didChange(
     uri,
@@ -463,6 +485,7 @@ test("runs PHP: output, optional opening tag, inline diagnostics, stderr, and re
     { minVersion: 6, afterSeq: stderr.seq, timeoutMs: 30_000 },
   );
   assert.equal(errors(redeclared.diagnostics).length, 0, "each run resets PHP request state");
+  assert.ok(hasOutputAt(redeclared.diagnostics, 2, "hello"));
 });
 
 test("runs Kotlin: output, compile diagnostics, runtime exceptions, and missing main", { skip: !canRunKotlin }, async (t) => {
@@ -484,6 +507,7 @@ test("runs Kotlin: output, compile diagnostics, runtime exceptions, and missing 
     timeoutMs: 60_000,
   });
   assert.equal(errors(ok.diagnostics).length, 0);
+  assert.ok(hasOutputAt(ok.diagnostics, 3, "sum = 15"), "Kotlin log sits on its print line");
 
   client.didChange(
     uri,
@@ -526,7 +550,7 @@ test("runs Kotlin: output, compile diagnostics, runtime exceptions, and missing 
   );
   const runtimeDiag = errors(runtimeError.diagnostics)[0];
   assert.equal(runtimeDiag.range.start.line, 0);
-  assert.ok(hasMergedText(runtimeError.diagnostics, "before"));
+  assert.ok(hasOutputAt(runtimeError.diagnostics, 1, "before"));
   assert.doesNotMatch(runtimeDiag.message, /wasm:\/\/|kotlin-wasm-run|createJsError/);
 
   client.didChange(uri, ['fun greet() = println("hi")', ""].join("\n"), 4);

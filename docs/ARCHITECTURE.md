@@ -157,7 +157,15 @@ server/src/lua-runner-script.ts Embedded Lua prelude executed by wasmoon
 server/src/c-instrument.ts   C/C++ tokenizer, statement markers, and value probes
 server/src/c-runtime-script.ts C/C++ prelude (markers, probe macros, array/value printers)
 server/src/c-output.ts       C/C++ output sentinel parsing and compiler diagnostics
-server/src/console-events.ts Shared plain-console event helpers for console-only runtimes
+server/src/console-events.ts Shared marker-aware console event helpers for console-only runtimes
+server/src/console-instrument.ts Shared source-edit and marker helpers for console instrumentation
+server/src/bash-instrument.ts Bash DEBUG-trap prelude for line markers
+server/src/php-instrument.ts PHP tick-function prelude for line markers
+server/src/java-instrument.ts Java print-call rewriting and helper class
+server/src/kotlin-instrument.ts Kotlin print-call rewriting and helper functions
+server/src/go-instrument.ts  Go fmt print-call rewriting and helper functions
+server/src/swift-instrument.ts Swift print-call wrapper closures
+server/src/rust-instrument.ts Rust print-macro wrapper blocks
 server/src/bash-output.ts    Bash WASM parser/runtime error parsing
 server/src/php-output.ts     php-wasm output and inline diagnostic parsing
 server/src/java-output.ts    Java javac/TeaVM output parsing

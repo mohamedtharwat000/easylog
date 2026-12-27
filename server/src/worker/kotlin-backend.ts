@@ -18,6 +18,7 @@
 import path from "node:path";
 
 import { kotlinEvents } from "../kotlin-output";
+import { instrumentKotlin } from "../kotlin-instrument";
 import { ensureWorkerRuntime, importFromFile } from "./context";
 import type { WorkerContext, WorkerRunMessage } from "./context";
 
@@ -65,6 +66,7 @@ async function loadKotlin(ctx: WorkerContext): Promise<KotlinCompiler> {
 export async function runKotlin(message: WorkerRunMessage, ctx: WorkerContext): Promise<void> {
   const kotlin = await loadKotlin(ctx);
   const code = typeof message.code === "string" ? message.code : "";
+  const instrumented = instrumentKotlin(code);
   const input = typeof message.input === "string" ? message.input : "";
   const requested = Number(message.timeoutMs ?? message.asyncTimeoutMs);
   const timeoutMs =
@@ -76,7 +78,7 @@ export async function runKotlin(message: WorkerRunMessage, ctx: WorkerContext): 
   let result: any = null;
   let failure: string | null = null;
   try {
-    result = await kotlin.run(code, input, { fileName: FILE_NAME, timeoutMs });
+    result = await kotlin.run(instrumented, input, { fileName: FILE_NAME, timeoutMs });
   } catch (caught) {
     failure = caught instanceof Error ? caught.message : String(caught);
   }

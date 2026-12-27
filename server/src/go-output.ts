@@ -15,7 +15,7 @@ import {
   exitErrorEvent,
   firstNonEmptyLine,
   limitEvents,
-  logEvents,
+  markedLogEvents,
   stripAnsi,
 } from "./console-events";
 import type { RunnerEvent } from "./event-limiter";
@@ -33,7 +33,7 @@ const PANIC_PREFIX = /^panic:/;
 const RUN_PREFIX = /^run:\s*/;
 
 export function goEvents(result: GoResult): RunnerEvent[] {
-  const events: RunnerEvent[] = logEvents(result.stdout);
+  const events: RunnerEvent[] = markedLogEvents(result.stdout);
   const stderr = stripAnsi(result.stderr).replace(/\s+$/, "");
   const lines = stderr.length > 0 ? stderr.split("\n") : [];
   const exitCode = typeof result.exitCode === "number" ? result.exitCode : 0;

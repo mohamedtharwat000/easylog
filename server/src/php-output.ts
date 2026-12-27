@@ -4,11 +4,14 @@
  * `php.run()` returns only the runtime status (0 normally, non-zero after a
  * fatal or parse error) and does not return output. Echoes and PHP diagnostics
  * arrive through the `output` event, while `php://stderr` and `error_log()`
- * writes arrive through the `error` event. PHP prints diagnostics inline in
- * stdout as `Warning: ... in php-wasm run script on line N`, `Parse error: ...`
- * or a `Fatal error: Uncaught ...` block followed by a `Stack trace` and
- * `thrown in ... on line N`. Diagnostics become line-attributed error events,
- * other output becomes logs on line 0, and stderr becomes an error on line 0.
+ * writes arrive through the `error` event.
+ *
+ * Instrumented scripts emit `\x1eL<line>` markers after each tickable statement
+ * (see `php-instrument.ts`), so output that appears before a marker belongs to
+ * that marker's source line. Diagnostics are still recognized by their inline
+ * text (`Warning: ... on line N`, `Parse error: ...`, `Fatal error: ...` block)
+ * and mapped to their reported line. Plain output without markers falls back
+ * to line 0, matching the uninstrumented parser behavior.
  */
 
 import {
@@ -17,7 +20,7 @@ import {
   firstNonEmptyLine,
   lastSourceLine,
   limitEvents,
-  logEvents,
+  logEvent,
   stripAnsi,
 } from "./console-events";
 import type { RunnerEvent } from "./event-limiter";
@@ -38,6 +41,7 @@ const STACK_CONTINUATION = /^(?:Stack trace:|#\d+\s|\s+thrown in |\s+)/;
 const ON_LINE = /\bon line (\d+)\b/i;
 const SCRIPT_LINE = /php-wasm run script:(\d+)/i;
 const THROWN_LINE = /\bthrown in php-wasm run script on line (\d+)\b/i;
+const LINE_MARKER = /\x1eL(\d+)(?:\n|$)/g;
 
 function diagnosticKind(line: string): string | null {
   const match = DIAGNOSTIC_START.exec(line);
@@ -64,33 +68,51 @@ export function phpEvents(result: PhpResult): RunnerEvent[] {
       ? lastSourceLine(result.source)
       : Number.POSITIVE_INFINITY;
   const output = stripAnsi(result.output);
-  const lines = output.length > 0 ? output.split("\n") : [];
-  let index = 0;
 
-  while (index < lines.length) {
-    const line = lines[index];
-    const kind = diagnosticKind(line);
-    if (!kind) {
-      if (line.trim().length > 0) events.push(...logEvents(line));
-      index += 1;
-      continue;
-    }
+  const processSegment = (segment: string, fallbackLine: number) => {
+    if (!segment) return;
+    const lines = segment.split("\n");
+    let index = 0;
 
-    const block = [line];
-    index += 1;
-    if (kind === "Fatal error" && index < lines.length && STACK_CONTINUATION.test(lines[index])) {
-      while (index < lines.length) {
-        const next = lines[index];
-        if (DIAGNOSTIC_START.test(next) || !STACK_CONTINUATION.test(next)) break;
-        block.push(next);
+    while (index < lines.length) {
+      const line = lines[index];
+      const kind = diagnosticKind(line);
+      if (!kind) {
+        if (line.trim().length > 0) events.push(logEvent(fallbackLine, line));
         index += 1;
-        if (THROWN_LINE.test(next)) break;
+        continue;
       }
-    }
 
-    const detail = block.join("\n").replace(/\s+$/, "");
-    events.push(errorEvent(diagnosticLine(block, lastLine), firstNonEmptyLine(detail), detail));
+      const block = [line];
+      index += 1;
+      if (kind === "Fatal error" && index < lines.length && STACK_CONTINUATION.test(lines[index])) {
+        while (index < lines.length) {
+          const next = lines[index];
+          if (DIAGNOSTIC_START.test(next) || !STACK_CONTINUATION.test(next)) break;
+          block.push(next);
+          index += 1;
+          if (THROWN_LINE.test(next)) break;
+        }
+      }
+
+      const detail = block.join("\n").replace(/\s+$/, "");
+      events.push(errorEvent(diagnosticLine(block, lastLine), firstNonEmptyLine(detail), detail));
+    }
+  };
+
+  let currentLine = 0;
+  let cursor = 0;
+  LINE_MARKER.lastIndex = 0;
+  let marker: RegExpExecArray | null;
+  while ((marker = LINE_MARKER.exec(output))) {
+    const line = Math.max(1, Number.parseInt(marker[1], 10) || 1);
+    // Tick markers are emitted after their statement, so pending output before
+    // this marker belongs to the statement on the marker's line.
+    processSegment(output.slice(cursor, marker.index), line - 1);
+    currentLine = line - 1;
+    cursor = marker.index + marker[0].length;
   }
+  processSegment(output.slice(cursor), currentLine);
 
   const stderr = stripAnsi(result.stderr).replace(/\s+$/, "");
   const exitCode = typeof result.exitCode === "number" ? result.exitCode : 0;

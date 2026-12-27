@@ -16,6 +16,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { javaEvents } from "../java-output";
+import { instrumentJava } from "../java-instrument";
 import type { JavaResult } from "../java-output";
 import { ensureWorkerRuntime } from "./context";
 import type { WorkerContext, WorkerRunMessage } from "./context";
@@ -110,7 +111,7 @@ export async function runJava(message: WorkerRunMessage, ctx: WorkerContext): Pr
   ctx.status("running");
   const reply = await runtime.send({
     cmd: "run",
-    source: typeof message.code === "string" ? message.code : "",
+    source: instrumentJava(typeof message.code === "string" ? message.code : ""),
     input: typeof message.input === "string" ? message.input : "",
     mainClass: "Main",
     platform: process.platform === "win32" ? "windows" : "posix",

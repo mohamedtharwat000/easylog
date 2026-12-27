@@ -13,6 +13,7 @@
 import path from "node:path";
 
 import { phpEvents } from "../php-output";
+import { instrumentPhpSource } from "../php-instrument";
 import { ensureWorkerRuntime, importFromFile } from "./context";
 import type { WorkerContext, WorkerRunMessage } from "./context";
 
@@ -79,7 +80,7 @@ async function loadPhp(ctx: WorkerContext): Promise<PhpRuntime> {
 
 export async function runPhp(message: WorkerRunMessage, ctx: WorkerContext): Promise<void> {
   const instance = await loadPhp(ctx);
-  const source = preparePhpSource(typeof message.code === "string" ? message.code : "");
+  const source = instrumentPhpSource(preparePhpSource(typeof message.code === "string" ? message.code : ""));
   output = "";
   stderr = "";
   let exitCode: number | null = null;

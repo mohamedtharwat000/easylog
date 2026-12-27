@@ -61,6 +61,18 @@ test("Java: stdout logs, javac diagnostics, runtime traps, and TeaVM errors beco
   });
   assert.deepEqual(summary(trapped), [["error", 0, "divide by zero"]]);
   assert.equal(trapped[0].text, "divide by zero", "internal TeaVM/JS stack is dropped");
+
+  const marked = javaEvents({
+    ok: true,
+    exitCode: 0,
+    stdout: "\x1eL4\nsum = 15\n\x1eL6\ncount = 3\n",
+    stderr: "",
+    diagnostics: [],
+  });
+  assert.deepEqual(summary(marked), [
+    ["log", 3, "sum = 15"],
+    ["log", 5, "count = 3"],
+  ]);
 });
 
 test("Go: compile errors, panics, os.Exit, stderr, and missing main", () => {
@@ -116,6 +128,16 @@ test("Go: compile errors, panics, os.Exit, stderr, and missing main", () => {
   assert.deepEqual(summary(noMain), [["error", 0, "function main is undeclared in the main package"]]);
   assert.equal(hasMain("package main\nfunc main() {}\n"), true);
   assert.equal(hasMain("package main\nfunc greet() {}\n"), false);
+
+  const marked = goEvents({
+    stdout: "\x1eL6\nsum = 15\n\x1eL8\ncount = 3\n",
+    stderr: "",
+    exitCode: 0,
+  });
+  assert.deepEqual(summary(marked), [
+    ["log", 5, "sum = 15"],
+    ["log", 7, "count = 3"],
+  ]);
 });
 
 test("Swift: structured diagnostics with code frames, logs, trap messages", () => {
@@ -163,6 +185,18 @@ test("Swift: structured diagnostics with code frames, logs, trap messages", () =
     ["error", 0, "boom"],
   ]);
   assert.match(stderrExit[1].text, /exit code 2/);
+
+  const marked = swiftEvents({
+    ok: true,
+    output: "\x1eL3\nsum = 15\n\x1eL5\ncount = 3\n",
+    error: "",
+    exitCode: 0,
+    diagnostics: [],
+  });
+  assert.deepEqual(summary(marked), [
+    ["log", 2, "sum = 15"],
+    ["log", 4, "count = 3"],
+  ]);
 });
 
 test("Rust: rustc diagnostics, panic extraction, wrapped snippets, and stderr exits", () => {
@@ -240,6 +274,16 @@ test("Rust: rustc diagnostics, panic extraction, wrapped snippets, and stderr ex
   const exit = rustEvents({ stderr: "warn from rust\n", exitCode: 3 });
   assert.deepEqual(summary(exit), [["error", 0, "warn from rust"]]);
   assert.match(exit[0].text, /Program finished with exit code 3/);
+
+  // Markers are produced by the instrumented source and already use the
+  // user's own line numbers, so the wrapper offset must not be applied again.
+  const marked = rustEvents({
+    stdout: "\x1eL2\nsum = 15\n",
+    stderr: "",
+    exitCode: 0,
+    wrapped: true,
+  });
+  assert.deepEqual(summary(marked), [["log", 1, "sum = 15"]]);
 });
 
 test("Bash: stdout logs, line-prefixed stderr errors, parse errors, and exit status", () => {
@@ -309,6 +353,33 @@ test("Bash: stdout logs, line-prefixed stderr errors, parse errors, and exit sta
     source: "sleep 10\n",
   });
   assert.deepEqual(summary(limit), [["error", 0, "resource limit exceeded: execution timeout (500ms)"]]);
+
+  const marked = bashEvents({
+    stdout: "\x1eL1\nready\n",
+    stderr: "bash: line 6: MISSING: unbound variable\n",
+    exitCode: 1,
+    source: 'set -u\necho "ready"\necho "$MISSING"\n',
+    lineOffset: 3,
+  });
+  assert.deepEqual(summary(marked), [
+    ["log", 0, "ready"],
+    ["error", 2, "MISSING: unbound variable"],
+  ]);
+  assert.equal(marked[1].text, "bash: line 3: MISSING: unbound variable");
+
+  const markedParse = bashEvents({
+    error: "parse error at line 6, column 4: syntax error near unexpected token `then'",
+    exitCode: 2,
+    source: "if true; then\n  echo hi\n",
+    lineOffset: 3,
+  });
+  assert.deepEqual(summary(markedParse), [
+    ["error", 1, "syntax error near unexpected token `then'"],
+  ]);
+  assert.equal(
+    markedParse[0].text,
+    "parse error at line 2, column 4: syntax error near unexpected token `then'",
+  );
 });
 
 test("PHP: inline diagnostics map to lines, fatal traces are grouped, and stderr is an error", () => {
@@ -372,6 +443,51 @@ test("PHP: inline diagnostics map to lines, fatal traces are grouped, and stderr
 
   const exitZero = phpEvents({ output: "bye\n", stderr: "", exitCode: 0 });
   assert.deepEqual(summary(exitZero), [["log", 0, "bye"]]);
+
+  // Tick markers are emitted after their statement, so the text before a
+  // marker belongs to that marker's line. Partial lines are split per marker.
+  const ticked = phpEvents({
+    output: "\x1eL1\nfirst\n\x1eL2\nsecond\x1eL3\nthird\n\x1eL4\n",
+    stderr: "",
+    exitCode: 0,
+  });
+  assert.deepEqual(summary(ticked), [
+    ["log", 1, "first"],
+    ["log", 2, "second"],
+    ["log", 3, "third"],
+  ]);
+
+  const tickedWarning = phpEvents({
+    output:
+      "\x1eL1\none\n\x1eL2\nWarning: Undefined variable $nope in php-wasm run script on line 3\n\x1eL3\ntwo\n\x1eL4\n",
+    stderr: "",
+    exitCode: 0,
+    source: "<?php\necho \"one\\n\";\necho $nope;\necho \"two\\n\";\n",
+  });
+  assert.deepEqual(summary(tickedWarning), [
+    ["log", 1, "one"],
+    ["error", 2, "Warning: Undefined variable $nope in php-wasm run script on line 3"],
+    ["log", 3, "two"],
+  ]);
+
+  const tickedFatal = phpEvents({
+    output:
+      "\x1eL1\nbefore\n\x1eL2\nFatal error: Uncaught RuntimeException: kaboom in php-wasm run script:3\nStack trace:\n#0 {main}\n  thrown in php-wasm run script on line 3\n",
+    stderr: "",
+    exitCode: 2,
+    source: "<?php\necho \"before\\n\";\nthrow new RuntimeException(\"kaboom\");\n",
+  });
+  assert.deepEqual(summary(tickedFatal), [
+    ["log", 1, "before"],
+    ["error", 2, "Fatal error: Uncaught RuntimeException: kaboom in php-wasm run script:3"],
+  ]);
+
+  const trailing = phpEvents({
+    output: "\x1eL2\nunterminated",
+    stderr: "",
+    exitCode: 0,
+  });
+  assert.deepEqual(summary(trailing), [["log", 1, "unterminated"]]);
 });
 
 test("PHP: preparePhpSource adds an opening tag only when the snippet has none", () => {
@@ -458,4 +574,15 @@ test("Kotlin: compile diagnostics, runtime exception extraction, timeouts, and m
   assert.equal(kotlinHasMain("fun main() {}\n"), true);
   assert.equal(kotlinHasMain("fun main(args: Array<String>) {}\n"), true);
   assert.equal(kotlinHasMain("fun greet() {}\n"), false);
+
+  const marked = kotlinEvents({
+    stdout: "\x1eL4\nsum = 15\n\x1eL6\ncount = 3\n",
+    stderr: "",
+    errors: [],
+    exitCode: 0,
+  });
+  assert.deepEqual(summary(marked), [
+    ["log", 3, "sum = 15"],
+    ["log", 5, "count = 3"],
+  ]);
 });

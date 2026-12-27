@@ -14,6 +14,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { swiftEvents, swiftTrapEvents } from "../swift-output";
+import { instrumentSwift } from "../swift-instrument";
 import type { SwiftResult } from "../swift-output";
 import { ensureWorkerRuntime } from "./context";
 import type { WorkerContext, WorkerRunMessage } from "./context";
@@ -117,7 +118,7 @@ export async function runSwift(message: WorkerRunMessage, ctx: WorkerContext): P
     {
       type: "run",
       id,
-      files: typeof message.code === "string" ? message.code : "",
+      files: instrumentSwift(typeof message.code === "string" ? message.code : ""),
       input: typeof message.input === "string" ? message.input : "",
     },
     (incoming) =>

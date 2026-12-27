@@ -12,7 +12,7 @@ import {
   exitErrorEvent,
   firstNonEmptyLine,
   limitEvents,
-  logEvents,
+  markedLogEvents,
   stripAnsi,
 } from "./console-events";
 import type { RunnerEvent } from "./event-limiter";
@@ -41,7 +41,7 @@ function isCompileError(diagnostic: JavaDiagnostic): boolean {
 }
 
 export function javaEvents(result: JavaResult): RunnerEvent[] {
-  const events: RunnerEvent[] = logEvents(result.stdout);
+  const events: RunnerEvent[] = markedLogEvents(result.stdout);
   const diagnostics = Array.isArray(result.diagnostics) ? result.diagnostics : [];
   const compileErrors = diagnostics.filter(isCompileError);
 

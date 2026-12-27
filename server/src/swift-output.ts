@@ -13,7 +13,7 @@ import {
   exitErrorEvent,
   firstNonEmptyLine,
   limitEvents,
-  logEvents,
+  markedLogEvents,
   stripAnsi,
 } from "./console-events";
 import type { RunnerEvent } from "./event-limiter";
@@ -73,7 +73,7 @@ function isCompileError(diagnostic: SwiftDiagnostic): boolean {
 }
 
 export function swiftEvents(result: SwiftResult): RunnerEvent[] {
-  const events: RunnerEvent[] = logEvents(result.output);
+  const events: RunnerEvent[] = markedLogEvents(result.output);
   const raw = stripAnsi(result.error).replace(/\s+$/, "");
   const rawDiagnostics = parseRawDiagnostics(raw);
   const structured = (Array.isArray(result.diagnostics) ? result.diagnostics : []).filter(

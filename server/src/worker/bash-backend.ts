@@ -16,6 +16,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { bashEvents } from "../bash-output";
+import { BASH_PRELUDE_LINES, instrumentBash } from "../bash-instrument";
 import { ensureWorkerRuntime, importFromFile } from "./context";
 import type { WorkerContext, WorkerRunMessage } from "./context";
 
@@ -70,6 +71,7 @@ export async function runBash(message: WorkerRunMessage, ctx: WorkerContext): Pr
   // other yielding commands stop at the run timeout while CPU loops block the
   // event loop and are killed by the parent's sync watchdog.
   const bash = bashRuntime.create({ timeoutMs: runTimeoutMs(message) });
+  const script = instrumentBash(code);
   let stdout = "";
   let stderr = "";
   let exitCode: number | null = null;
@@ -77,7 +79,7 @@ export async function runBash(message: WorkerRunMessage, ctx: WorkerContext): Pr
 
   ctx.status("running");
   try {
-    const result = await bash.execute(code);
+    const result = await bash.execute(script);
     // The result fields are wasm-bindgen getters and are not enumerable.
     stdout = typeof result?.stdout === "string" ? result.stdout : "";
     stderr = typeof result?.stderr === "string" ? result.stderr : "";
@@ -86,7 +88,14 @@ export async function runBash(message: WorkerRunMessage, ctx: WorkerContext): Pr
     error = caught instanceof Error ? caught.message : String(caught);
   }
 
-  const events = bashEvents({ stdout, stderr, exitCode, error, source: code });
+  const events = bashEvents({
+    stdout,
+    stderr,
+    exitCode,
+    error,
+    source: code,
+    lineOffset: BASH_PRELUDE_LINES,
+  });
   if (events.length > 0) ctx.emit({ type: "events", id: message.id, events });
   ctx.emit({ type: "topLevelSettled", id: message.id });
   ctx.emit({ type: "settled", id: message.id });

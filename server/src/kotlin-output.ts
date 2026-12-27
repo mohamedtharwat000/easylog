@@ -14,7 +14,7 @@ import {
   exitErrorEvent,
   firstNonEmptyLine,
   limitEvents,
-  logEvents,
+  markedLogEvents,
   stripAnsi,
 } from "./console-events";
 import type { RunnerEvent } from "./event-limiter";
@@ -36,7 +36,7 @@ export function hasMain(source: unknown): boolean {
 }
 
 export function kotlinEvents(result: KotlinResult): RunnerEvent[] {
-  const events: RunnerEvent[] = logEvents(result.stdout);
+  const events: RunnerEvent[] = markedLogEvents(result.stdout);
   const exitCode =
     typeof result.exitCode === "number" ? result.exitCode : result.exitCode === null ? null : 0;
   const errors = (Array.isArray(result.errors) ? result.errors : [])

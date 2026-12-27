@@ -1,12 +1,12 @@
 /**
  * Turns `@everruns/bashkit-wasm` results into EasyLog events.
  *
- * Parser errors reject `execute()` with `parse error at line L, column C: ...`.
- * Errors found while running (and some later syntax errors) appear on stderr
- * as `bash: line L: message`, and `set -e` can exit non-zero with no stderr at
- * all. stdout becomes logs on line 0, `bash: line N:` messages become errors on
- * their source line, and any remaining stderr or non-zero exit becomes an error
- * event.
+ * Instrumented scripts start with a prelude (`BASH_PRELUDE_LINES`) whose DEBUG
+ * trap writes `\x1eL<line>` markers, so stdout logs are attributed to the
+ * executed command's source line. Parser errors reject `execute()` with
+ * `parse error at line L, column C: ...`; runtime errors appear on stderr as
+ * `bash: line L: message` (both count the prelude lines, which `lineOffset`
+ * subtracts). `set -e` can exit non-zero with no stderr at all.
  */
 
 import {
@@ -15,7 +15,7 @@ import {
   firstNonEmptyLine,
   lastSourceLine,
   limitEvents,
-  logEvents,
+  markedLogEvents,
   stripAnsi,
 } from "./console-events";
 import type { RunnerEvent } from "./event-limiter";
@@ -27,6 +27,8 @@ export interface BashResult {
   /** Error message thrown by `execute()` (parser errors arrive this way). */
   error?: string | null;
   source?: string;
+  /** Instrumentation lines prepended to the script; diagnostic lines include them. */
+  lineOffset?: number;
 }
 
 const PARSE_ERROR = /^parse error at line (\d+), column (\d+):\s*(.*)$/;
@@ -37,12 +39,16 @@ function clampLine(line: number, lastLine: number): number {
 }
 
 export function bashEvents(result: BashResult): RunnerEvent[] {
-  const events: RunnerEvent[] = logEvents(result.stdout);
+  const events: RunnerEvent[] = markedLogEvents(result.stdout);
   // Clamp to the source length only when the source is known.
   const lastLine =
     typeof result.source === "string" && result.source.length > 0
       ? lastSourceLine(result.source)
       : Number.POSITIVE_INFINITY;
+  const lineOffset =
+    typeof result.lineOffset === "number" && Number.isFinite(result.lineOffset)
+      ? Math.max(0, Math.floor(result.lineOffset))
+      : 0;
   const exitCode = typeof result.exitCode === "number" ? result.exitCode : 0;
   let diagnosed = false;
 
@@ -53,11 +59,12 @@ export function bashEvents(result: BashResult): RunnerEvent[] {
       const rawLine = Math.max(1, Number.parseInt(parse[1], 10) || 1);
       const rawColumn = Math.max(1, Number.parseInt(parse[2], 10) || 1);
       const message = parse[3] || "syntax error";
+      const target = clampLine(rawLine - 1 - lineOffset, lastLine);
       events.push(
         errorEvent(
-          clampLine(rawLine - 1, lastLine),
+          target,
           message,
-          `parse error at line ${rawLine}, column ${rawColumn}: ${message}`,
+          `parse error at line ${target + 1}, column ${rawColumn}: ${message}`,
           rawColumn - 1,
         ),
       );
@@ -76,13 +83,14 @@ export function bashEvents(result: BashResult): RunnerEvent[] {
     const match = LINE_MESSAGE.exec(line);
     if (match) {
       const rawLine = Math.max(1, Number.parseInt(match[1], 10) || 1);
-      const target = clampLine(rawLine - 1, lastLine);
+      const target = clampLine(rawLine - 1 - lineOffset, lastLine);
+      const normalized = `bash: line ${target + 1}: ${match[2]}`;
       const current = groups[groups.length - 1];
       if (current && current.line === target) {
         current.messages.push(match[2]);
-        current.raw.push(line);
+        current.raw.push(normalized);
       } else {
-        groups.push({ line: target, messages: [match[2]], raw: [line] });
+        groups.push({ line: target, messages: [match[2]], raw: [normalized] });
       }
       continue;
     }

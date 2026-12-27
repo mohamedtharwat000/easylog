@@ -16,6 +16,7 @@ import path from "node:path";
 import zlib from "node:zlib";
 
 import { rustEvents } from "../rust-output";
+import { instrumentRust } from "../rust-instrument";
 import { ensureWorkerRuntime, importFromFile } from "./context";
 import type { WorkerContext, WorkerRunMessage } from "./context";
 
@@ -112,7 +113,8 @@ export async function runRust(message: WorkerRunMessage, ctx: WorkerContext): Pr
   const { shim, module, sysroot } = await loadRust(ctx);
   const source = typeof message.code === "string" ? message.code : "";
   const wrapped = !HAS_MAIN.test(source);
-  const body = wrapped ? `fn main() {\n${source}\n}\n` : source;
+  const instrumented = instrumentRust(source);
+  const body = wrapped ? `fn main() {\n${instrumented}\n}\n` : instrumented;
   const input = typeof message.input === "string" ? message.input : "";
   const encoder = new TextEncoder();
   const stdout: Uint8Array[] = [];
