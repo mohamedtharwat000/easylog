@@ -11,6 +11,7 @@ import {
   findDiagnostic,
   makeProject,
   requireDiagnostic,
+  runtimeCached,
   sleep,
 } from "./helpers";
 import type { LspDiagnostic } from "./helpers";
@@ -48,7 +49,9 @@ function preview(diag: LspDiagnostic): string {
   return String(diag.message).split("\n")[0];
 }
 
-test("runs Python console output and value probes with JSON and Python fences", async (t) => {
+const canRunPython = runtimeCached("pyodide");
+
+test("runs Python console output and value probes with JSON and Python fences", { skip: !canRunPython }, async (t) => {
   const { client, project } = await withClient(t, {
     initializationOptions: { debounceMs: 30 },
   });
@@ -102,7 +105,7 @@ test("runs Python console output and value probes with JSON and Python fences", 
   assert.match(printedName.message, /```python\nhello Ada\n```/);
 });
 
-test("defaults to console-only Python output and can opt into probes at runtime", async (t) => {
+test("defaults to console-only Python output and can opt into probes at runtime", { skip: !canRunPython }, async (t) => {
   const { client, project } = await withClient(t, {
     useServerDefaults: true,
     initializationOptions: { "easylog": { showValues: false, debounceMs: 25 } },
@@ -138,7 +141,7 @@ test("defaults to console-only Python output and can opt into probes at runtime"
   assert.equal(findDiagnostic(hiddenAgain, 0), undefined);
 });
 
-test("reports Python runtime errors with a range and traceback", async (t) => {
+test("reports Python runtime errors with a range and traceback", { skip: !canRunPython }, async (t) => {
   const { client, project } = await withClient(t, {
     initializationOptions: { debounceMs: 30 },
   });
@@ -173,7 +176,7 @@ test("reports Python runtime errors with a range and traceback", async (t) => {
   assert.ok(!diagnosticText(snapshot).includes("unreachable"));
 });
 
-test("reports Python syntax errors with a code frame", async (t) => {
+test("reports Python syntax errors with a code frame", { skip: !canRunPython }, async (t) => {
   const { client, project } = await withClient(t, {
     initializationOptions: { debounceMs: 30 },
   });
@@ -194,7 +197,7 @@ test("reports Python syntax errors with a code frame", async (t) => {
   assert.equal(findDiagnostic(snapshot, 0), undefined, "no code executes when parsing fails");
 });
 
-test("supports Python top-level await and background asyncio tasks", async (t) => {
+test("supports Python top-level await and background asyncio tasks", { skip: !canRunPython }, async (t) => {
   const { client, project } = await withClient(t, {
     initializationOptions: { debounceMs: 30, timeoutMs: 3000 },
   });
@@ -238,7 +241,7 @@ test("supports Python top-level await and background asyncio tasks", async (t) =
   assert.ok(!diagnosticText(final).includes("stopped waiting"));
 });
 
-test("times out a never-resolving Python top-level await with timeoutMs", async (t) => {
+test("times out a never-resolving Python top-level await with timeoutMs", { skip: !canRunPython }, async (t) => {
   const { client, project } = await withClient(t, {
     initializationOptions: { debounceMs: 30, timeoutMs: 400, syncTimeoutMs: 2000 },
   });
@@ -267,7 +270,7 @@ test("times out a never-resolving Python top-level await with timeoutMs", async 
   assert.ok(!diagnosticText(snapshot).includes("never"));
 });
 
-test("kills stuck synchronous Python code after syncTimeoutMs and recovers on edit", async (t) => {
+test("kills stuck synchronous Python code after syncTimeoutMs and recovers on edit", { skip: !canRunPython }, async (t) => {
   const { client, project } = await withClient(t, {
     initializationOptions: { debounceMs: 30, syncTimeoutMs: 350, timeoutMs: 2000 },
   });
@@ -296,13 +299,13 @@ test("kills stuck synchronous Python code after syncTimeoutMs and recovers on ed
       diags.length === 1 &&
       diags[0].severity === 4 &&
       preview(diags[0]) === "after = 123",
-    { minVersion: 2, afterSeq: previousSeq, timeoutMs: 8000 },
+    { minVersion: 2, afterSeq: previousSeq, timeoutMs: 15_000 },
   );
   assert.equal(recovered.version, 2);
   assert.equal(recovered.diagnostics.length, 1);
 });
 
-test("imports local Python modules from the document folder", async (t) => {
+test("imports local Python modules from the document folder", { skip: !canRunPython }, async (t) => {
   const files = {
     "src/helper.py": [
       "VALUE = 41",
@@ -353,24 +356,20 @@ test("skips Python stub files and installed package directories", async (t) => {
   assert.equal(installedSnapshot.diagnostics.length, 0);
 });
 
-test("reports a helpful error when the configured Python interpreter is missing", async (t) => {
+test("ignores legacy EASYLOG_PYTHON overrides and uses Pyodide", { skip: !canRunPython }, async (t) => {
   const missingDir = fs.mkdtempSync(path.join(os.tmpdir(), "easylog-missing-python-"));
   t.after(() => fs.rmSync(missingDir, { recursive: true, force: true }));
   const { client, project } = await withClient(t, {
     env: { EASYLOG_PYTHON: path.join(missingDir, "missing-easylog-python3") },
     initializationOptions: { debounceMs: 20 },
   });
-  const file = path.join(project, "missing.py");
+  const file = path.join(project, "ignored.py");
   const uri = client.didOpen(file, 'print("hi")\n');
 
   const snapshot = await client.waitForDiagnostics(
     uri,
-    (diags) => diags.some((diag) => diag.severity === 1),
-    { timeoutMs: 8000 },
+    (diags) => diags.some((diag) => preview(diag) === "hi"),
+    { timeoutMs: 15_000 },
   );
-  const error = snapshot.diagnostics.find((diag) => diag.severity === 1);
-  assert.ok(error, "interpreter error diagnostic is present");
-  assert.equal(preview(error), "EasyLog runner stopped unexpectedly");
-  assert.match(error.message, /EASYLOG_PYTHON/);
-  assert.match(error.message, /not an executable file/);
+  assert.equal(snapshot.diagnostics.some((diag) => diag.severity === 1), false);
 });

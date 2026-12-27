@@ -10,14 +10,11 @@ Zed ──LSP──▶ Rust WASM extension (src/lib.rs)
                   ▼
 VS Code ──LSP──▶ VS Code adapter (vscode/) ──▶ LSP server (server/src/main.ts → server.ts)
                                                    │ language adapter + runner transport
-                                                   ├── Node VM runner (server/src/runner.ts)
-                                                   ├── Python 3 runner (embedded script)
-                                                   ├── Lua interpreter (embedded runner script)
-                                                   ├── C/C++ compiler + compiled program
-                                                   └── Fallback worker (server/src/worker.ts)
-                                                        ├── Pyodide (Python fallback)
-                                                        ├── wasmoon (Lua fallback)
-                                                        └── Clang WASM (C/C++ fallback)
+                                                   ├── Node VM runner (JavaScript/TypeScript)
+                                                   └── Package runtime worker (server/src/worker.ts)
+                                                        ├── Pyodide (Python)
+                                                        ├── wasmoon (Lua)
+                                                        └── Clang WASM (C/C++)
 ```
 
 Both editors speak the same LSP protocol to the same language server. For every source line the server builds a compact preview and a fenced code block with the full, pretty-printed output. Error lines are always published as error diagnostics so they keep a red range and copy action; value-only lines are published according to the client:
@@ -32,10 +29,10 @@ Both editors speak the same LSP protocol to the same language server. For every 
 3. The adapter maps the run request onto its runner protocol and the injected `RunnerTransport` delivers it to a persistent per-document runner process.
 4. The runner executes the file:
    - **JavaScript/TypeScript:** Babel transforms TS/JSX (and adds value probes when `showValues` is on) into code whose lines map back to the source. A fresh `vm` context provides a console recorder, a custom module loader for relative TS/JS/JSON modules, tsconfig aliases, packages, and an ESM resolution fallback, plus wrapped timers and `fetch` so pending async work can be tracked.
-   - **Python:** an embedded runner script is written to a temp file and executed by the discovered Python 3 interpreter. It captures `print`/stdout/stderr, compiles the file with top-level `await`, instruments assignments and expression statements via the AST when `showValues` is on, tracks `asyncio` tasks, and reports tracebacks, syntax-error code frames, and typed values. When Python 3 is missing, the same runner script runs inside Pyodide in the fallback worker.
-   - **Lua:** `server/src/lua-instrument.ts` inserts `__easylog_probe(...)` calls on the same line as declarations, assignments, and expression statements (or leaves the source untouched when `showValues` is off). The embedded Lua runner script captures `print`/`io.write` with source lines through `debug.getinfo`, formats tables with a cycle-safe printer, reports tracebacks and syntax-error code frames, and emits protocol messages prefixed with ASCII RS. Native runs execute it with the discovered `lua`; otherwise the same prelude runs inside wasmoon in the fallback worker.
-   - **C/C++:** `server/src/c-instrument.ts` tokenizes the translation unit, skips preprocessor lines, comments, class/struct bodies, and lambda bodies, records `__easylog_line(N)` markers before statements, wraps single-statement control bodies in braces, and (when `showValues` is on) appends `__easylog_probe*` calls after initialized declarations and assignments/increments. A prelude (`server/src/c-runtime-script.ts`) defines the markers, probe macros, C `_Generic` array printer, and C++ stream printer; it ends with `#line 1` so compiler diagnostics keep original line numbers. The native transport compiles the instrumented file in a temp directory and runs the binary once; when no compiler is found the same instrumented source is compiled and executed by Clang WASM in the fallback worker. `server/src/c-output.ts` parses stdout sentinels, plain stdout/stderr, exit status, and compiler diagnostics into events.
-5. Runners report events (logs, values, errors) back over the shared run protocol. Streaming native runners use newline-delimited JSON; Lua and C/C++ transports speak the same messages in-process after parsing one-shot process output; the fallback worker uses IPC messages (`run`, `ping`, `status`, `events`, `topLevelSettled`, `settled`). Each event carries its call-site line/column and a compact preview plus full formatted text.
+   - **Python:** an embedded runner script executes inside Pyodide in the runtime worker. The worker mounts the document folder and workspace into Pyodide's virtual filesystem with NODEFS, so local module imports and relative file reads work. The script captures `print`/stdout/stderr, compiles the file with top-level `await`, instruments assignments and expression statements via the AST when `showValues` is on, tracks `asyncio` tasks, enforces `timeoutMs` on the await loop, and reports tracebacks, syntax-error code frames, and typed values.
+   - **Lua:** `server/src/lua-instrument.ts` inserts `__easylog_probe(...)` calls on the same line as declarations, assignments, and expression statements (or leaves the source untouched when `showValues` is off). The embedded Lua prelude runs in a fresh wasmoon Lua 5.4 engine per edit; it captures `print`/`io.write` with source lines through `debug.getinfo`, formats tables with a cycle-safe printer, reports tracebacks and syntax-error code frames, and emits protocol messages through the `__easylog_emit_raw` callback injected by the worker.
+   - **C/C++:** `server/src/c-instrument.ts` tokenizes the translation unit, skips preprocessor lines, comments, class/struct bodies, and lambda bodies, records `__easylog_line(N)` markers before statements, wraps single-statement control bodies in braces, and (when `showValues` is on) appends `__easylog_probe*` calls after initialized declarations and assignments/increments. A prelude (`server/src/c-runtime-script.ts`) defines the markers, probe macros, C `_Generic` array printer, and C++ stream printer; it ends with `#line 1` so compiler diagnostics keep original line numbers. The worker compiles the instrumented source with `@live-codes/clang-wasm`'s low-level toolchain and executes it synchronously with the bundled sysroot. `server/src/c-output.ts` parses stdout sentinels, plain stdout/stderr, exit status, and compiler diagnostics into events.
+5. Runners report events (logs, values, errors) back over the shared run protocol. The JS runner and the package runtime worker both speak IPC messages (`run`, `events`, `topLevelSettled`, `settled`); the worker adds `ping`/`pong` heartbeats and `status` phase updates. Each event carries its call-site line/column and a compact preview plus full formatted text.
 6. The server turns events into line diagnostics/inlay hints, hover dialogs, copy details, and error diagnostics, and publishes them to the editor.
 7. Blocking code trips the `syncTimeoutMs` watchdog; `RunnerClient` kills and replaces the runner on the next edit. Unused runners exit after 30 seconds of idleness.
 
@@ -44,18 +41,18 @@ Both editors speak the same LSP protocol to the same language server. For every 
 - `LanguageAdapter` declares a runtime family's id, language ids, file extensions, skip rules, how to create a per-document runner wired to a transport, and how to build a run-protocol message.
 - `LanguageRegistry` resolves documents by LSP language id first and file extension second; unknown documents are left alone. Duplicate language ids are rejected at construction.
 - `EasyLogServer` receives the registry through its constructor; `server/src/main.ts` is the process composition root and injects `createDefaultLanguageRegistry()` (JavaScript/TypeScript, Python, Lua, C, C++). There are no hard-coded JavaScript branches in the server.
-- `RunnerClient` depends only on `RunnerTransport`. It owns lifecycle, watchdog, cancellations/restarts, and idle exit without knowing which language is running. Built-in transports are `NodeForkTransport`, `PythonProcessTransport`, `LuaNativeTransport`, `CProcessTransport`, `WorkerTransport`, and `StartFailureTransport` (used when an explicit runtime override is broken).
+- `RunnerClient` depends only on `RunnerTransport`. It owns lifecycle, watchdog, cancellations/restarts, and idle exit without knowing which language is running. Built-in transports are `NodeForkTransport` (JavaScript/TypeScript) and `WorkerTransport` (the pinned package runtimes).
 
-**Runtimes and fallbacks.** Every language follows one rule: use the system runtime when it is found; otherwise use exactly one pinned npm/WebAssembly package. JS/TS use Node only. Python, Lua, and C/C++ resolve their system runtime through `server/src/runtimes/system.ts` (with explicit `EASYLOG_PYTHON`, `EASYLOG_LUA`, `EASYLOG_CC`, `EASYLOG_CXX` overrides validated before discovery). A broken override produces a `StartFailureTransport` error and never falls back silently.
+**Runtimes.** JavaScript/TypeScript use the built-in Node VM runner only. Python, Lua, and C/C++ always run from one pinned npm/WebAssembly package each; no system interpreter or compiler discovery is performed, and legacy `EASYLOG_PYTHON`, `EASYLOG_LUA`, `EASYLOG_CC`, and `EASYLOG_CXX` variables are ignored. This keeps behavior deterministic across machines and editors.
 
-- `server/src/runtimes/catalog.ts` pins fallback packages, versions, tarball URLs, and SHA-512 integrity values: `pyodide@314.0.8`, `wasmoon@1.16.0`, and `@live-codes/clang-wasm@0.3.0` (plus its pinned dependencies).
+- `server/src/runtimes/catalog.ts` pins package runtimes, versions, tarball URLs, and SHA-512 integrity values: `pyodide@314.0.8` (Python), `wasmoon@1.16.0` (Lua), and `@live-codes/clang-wasm@0.3.0` (C/C++, plus its pinned dependencies).
 - `server/src/runtimes/cache.ts` downloads on demand with a 120-second per-package timeout, verifies the checksum, extracts the npm tarball into `~/.easylog/runtimes/<id>/<version>/node_modules` (or `EASYLOG_RUNTIME_DIR`), writes a `runtime.json` marker, and atomically renames the temp directory. Concurrent callers share one in-flight download, and later runs reuse the cache without network access.
-- `WorkerTransport` forks `server/dist/easylog-worker.cjs` with an IPC channel. `server/src/worker.ts` processes one run at a time, answers `ping` immediately, and dispatches to `worker/{pyodide,lua,clang}-backend.ts`. The parent auto-answers heartbeats while the worker reports `loading`/`compiling`; once it reports `running`, the worker itself must answer, so a blocking WASM loop trips `syncTimeoutMs` and the parent kills the worker with `SIGKILL`. A fresh worker starts on the next edit.
+- `WorkerTransport` forks `server/dist/easylog-worker.cjs` with an IPC channel and stamps its runtime id onto each `run` message. `server/src/worker.ts` processes one run at a time and dispatches to `worker/{pyodide,lua,clang}-backend.ts`. The parent auto-answers heartbeats while the worker reports `loading`/`compiling`; once it reports `running`, the worker itself must answer, so a blocking WASM loop trips `syncTimeoutMs` and the parent kills the worker with `SIGKILL`. A fresh worker starts on the next edit.
 - `server/src/event-limiter.ts` mirrors the JS/Python runner caps (40 events per line, 5000 per run, 240-character previews, 50,000-character details) for backends that build events in TypeScript (C/C++ output parsing and the worker's fatal-error event).
 
 ## Adding a new language
 
-To add a runtime (for example Ruby, Go, Lua, or a second Python runtime), implement the same seam:
+To add a runtime (for example Java or Ruby), implement the same seam:
 
 1. **Describe the language in the shared catalog** (`shared/languages.ts`): add a `LanguageDescriptor` with a runtime family `id`, `displayName`, `languageIds` (LSP id → default extension), `extensions`, and `languageNames`. The VS Code adapter derives its supported language ids from this catalog; the server registry and the Zed manifest use the same ids.
 2. **Implement a `LanguageAdapter`** in `server/src/languages/<language>.ts` (the transport class in this sketch is illustrative; step 3 implements it):
@@ -63,6 +60,7 @@ To add a runtime (for example Ruby, Go, Lua, or a second Python runtime), implem
    ```ts
    import { RunnerClient } from "../runner-client";
    import type { RunnerDocument, RunnerHost } from "../runner-client";
+   import { WorkerTransport } from "../runner-transport";
    import type { LanguageAdapter, LanguageDocumentInfo, LanguageRunRequest } from "./types";
 
    export class RubyLanguageAdapter implements LanguageAdapter {
@@ -76,7 +74,7 @@ To add a runtime (for example Ruby, Go, Lua, or a second Python runtime), implem
      }
 
      createRunner(host: RunnerHost, doc: RunnerDocument): RunnerClient {
-       return new RunnerClient(host, doc, () => new RubyProcessTransport());
+       return new RunnerClient(host, doc, () => new WorkerTransport("ruby"));
      }
 
      createRunMessage(request: LanguageRunRequest): Record<string, unknown> {
@@ -91,9 +89,9 @@ To add a runtime (for example Ruby, Go, Lua, or a second Python runtime), implem
    }
    ```
 
-3. **Add a `RunnerTransport`** for the process boundary (`server/src/runner-transport.ts`): spawn the runtime (or reuse `LuaNativeTransport`/`CProcessTransport` for one-shot processes, or `WorkerTransport` for a WASM fallback), forward events to handlers, and implement `send`, `kill`, `isAlive`, and `pid`. Scriptable languages embed a small runner script like `server/src/python-runner-script.ts` or `server/src/lua-runner-script.ts`.
+3. **Use the package runtime transport**: `WorkerTransport("<runtime>")` from `server/src/runner-transport.ts` forks the bundled worker and forwards events to handlers. A backend can embed a small runner script like `server/src/python-runner-script.ts` or `server/src/lua-runner-script.ts`, or compile and run code directly like Clang WASM. Add a new `RunnerTransport` only if a runtime needs a different process boundary.
 4. **Add value probes and output parsing:** an instrumenter (`server/src/lua-instrument.ts`, `server/src/c-instrument.ts`, or Babel/AST based for JS/Python) adds `showValues` probes and line markers without changing line numbers; an output parser maps runtime stdout/stderr and diagnostics to events. Reuse `EventLimiter` from `server/src/event-limiter.ts` so caps match the other runners.
-5. **System runtime plus at most one fallback:** resolve the system runtime with `resolveSystemTool` (`server/src/runtimes/system.ts`), return `StartFailureTransport` when an explicit override is broken, and otherwise use `WorkerTransport("<runtime>")`. Pin the fallback package(s) and SHA-512 integrity in `server/src/runtimes/catalog.ts`, add a backend under `server/src/worker/` and dispatch it from `server/src/worker.ts`. Never add fallback packages to `package.json`; they live only in the on-demand cache.
+5. **Pin the package runtime:** add its package(s), version, tarball URL, and SHA-512 integrity to `server/src/runtimes/catalog.ts`, add a backend under `server/src/worker/` and dispatch it from `server/src/worker.ts`. Never add runtime packages to `package.json`; they live only in the on-demand cache (`EASYLOG_RUNTIME_DIR` overrides the root).
 6. **Register it at the composition root** in `server/src/languages/index.ts`:
 
    ```ts
@@ -110,7 +108,7 @@ To add a runtime (for example Ruby, Go, Lua, or a second Python runtime), implem
    ```
 
 7. **Declare the language in the editor adapters:** add the language to `[language_servers.easylog]` in `extension.toml` (with a `"Display Name" = "<lsp-language-id>"` entry under `language_ids`) for Zed, and add its LSP language id to `activationEvents` in `package.json` for VS Code (users also need that language's own syntax extension installed). Add the fence language id to `shared/dialog.ts` and `server/src/diagnostics.ts` if values need syntax highlighting.
-8. **Add tests** under `server/test/` (registry resolution, run message, instrumentation/output parsing, runner events, skip rules, system/fallback selection) and document the new language in the README. Rebuild bundles and the WASM extension. Fallback integration tests must skip cleanly when the runtime cache is empty so `npm test` never downloads packages.
+8. **Add tests** under `server/test/` (registry resolution, run message, instrumentation/output parsing, runner events, skip rules, package runtime dispatch) and document the new language in the README. Rebuild bundles and the WASM extension. Package runtime integration tests must skip cleanly when the runtime cache is empty so `npm test` never downloads packages.
 
 The server, dialog formatting, hover UI, pause/start-stop system, and both editors stay unchanged.
 
@@ -138,25 +136,23 @@ server/src/main.ts           Composition root: process entry, default language r
 server/src/instrument.ts     Babel instrumentation (console wrapping, value probes)
 server/src/runner.ts         JS/TS VM runner: timers/fetch tracking, module loading, ESM fallback
 server/src/runner-client.ts  Runner lifecycle, watchdog, idle exit (language-agnostic)
-server/src/runner-transport.ts Node fork, Python, and fallback-worker transports + Python discovery
+server/src/runner-transport.ts Node fork and package-runtime worker transports
 server/src/python-runner-script.ts Embedded Python runner source
 server/src/lua-instrument.ts Lua source instrumentation (value probes)
-server/src/lua-runner-script.ts Embedded Lua prelude and native runner script
-server/src/lua-transport.ts  System `lua` discovery and one-shot process transport
+server/src/lua-runner-script.ts Embedded Lua prelude executed by wasmoon
 server/src/c-instrument.ts   C/C++ tokenizer, statement markers, and value probes
 server/src/c-runtime-script.ts C/C++ prelude (markers, probe macros, array/value printers)
 server/src/c-output.ts       C/C++ output sentinel parsing and compiler diagnostics
-server/src/c-transport.ts    System C/C++ compiler discovery, compile + run transport
 server/src/event-limiter.ts  Shared event caps for backends that build events in TypeScript
-server/src/worker.ts         Fallback worker entry (Pyodide, wasmoon, Clang WASM)
+server/src/worker.ts         Package runtime worker entry (Pyodide, wasmoon, Clang WASM)
 server/src/worker/           Worker protocol types and per-runtime backends
-server/src/runtimes/         Pinned fallback catalog, verified asset cache, system tool resolver
+server/src/runtimes/         Pinned package runtime catalog and verified asset cache
 server/src/languages/        Language adapters (types.ts, registry.ts, javascript.ts, python.ts, lua.ts, c.ts)
 server/src/server.ts         LSP server: document lifecycle, runs, pause/reload
 server/src/diagnostics.ts    Inline previews, inlay hints, full Markdown dialog rendering
 server/src/format.ts         Value/console formatting helpers
 server/src/logging.ts        stderr + optional EASYLOG_DEBUG_LOG logging
-server/test/                 Node test suite (instrumentation, adapters, runtimes, fallbacks, LSP, DI)
+server/test/                 Node test suite (instrumentation, adapters, runtimes, package runtimes, LSP, DI)
 dist/                        Built VS Code extension (dist/extension.js) and test bundles
 ```
 

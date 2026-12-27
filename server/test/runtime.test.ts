@@ -11,7 +11,6 @@ import { instrumentC } from "../src/c-instrument";
 import { cRuntimePrelude } from "../src/c-runtime-script";
 import { instrumentLua } from "../src/lua-instrument";
 import { ensureRuntime } from "../src/runtimes/cache";
-import { probeCommand, resolveSystemTool } from "../src/runtimes/system";
 
 function countLines(text: string): number {
   return text.split("\n").length;
@@ -298,126 +297,6 @@ test("compileErrorEvents groups diagnostics, strips instrumentation, and maps to
   assert.equal(fallback.length, 1);
   assert.equal(fallback[0].preview, "Compilation failed");
   assert.match(fallback[0].text, /linker exploded/);
-});
-
-function makeExecutable(dir: string, name: string, script: string): string {
-  const file = path.join(dir, name);
-  fs.writeFileSync(file, script, { mode: 0o755 });
-  return file;
-}
-
-test("resolveSystemTool validates candidates, reports broken overrides, and never caches overrides", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "easylog-tool-"));
-  try {
-    makeExecutable(dir, "good-tool", "#!/bin/sh\necho tool 1.0\n");
-    makeExecutable(dir, "bad-tool", "#!/bin/sh\nexit 3\n");
-    const validate = (command: string) => probeCommand(command, ["--version"]).ok;
-
-    const missing = resolveSystemTool({
-      envName: "EASYLOG_TEST_TOOL",
-      names: ["missing-tool", "good-tool"],
-      label: "test tool",
-      missingMessage: "no test tool",
-      validate,
-      env: { PATH: dir },
-      platform: "linux",
-    });
-    assert.deepEqual(missing, { ok: true, command: path.join(dir, "good-tool") });
-
-    const nothing = resolveSystemTool({
-      envName: "EASYLOG_TEST_TOOL",
-      names: ["bad-tool"],
-      label: "test tool",
-      missingMessage: "no test tool",
-      validate,
-      env: { PATH: dir },
-      platform: "linux",
-    });
-    assert.deepEqual(nothing, { ok: false, configured: false, error: "no test tool" });
-
-    const missingOverride = resolveSystemTool({
-      envName: "EASYLOG_TEST_TOOL",
-      names: ["good-tool"],
-      label: "test tool",
-      missingMessage: "no test tool",
-      validate,
-      env: { PATH: dir, EASYLOG_TEST_TOOL: path.join(dir, "does-not-exist") },
-      platform: "linux",
-    });
-    assert.equal(missingOverride.ok, false);
-    assert.equal(missingOverride.configured, true);
-    assert.match(missingOverride.error, /not an executable file/);
-
-    const invalidOverride = resolveSystemTool({
-      envName: "EASYLOG_TEST_TOOL",
-      names: ["good-tool"],
-      label: "test tool",
-      missingMessage: "no test tool",
-      validate,
-      env: { PATH: dir, EASYLOG_TEST_TOOL: path.join(dir, "bad-tool") },
-      platform: "linux",
-    });
-    assert.equal(invalidOverride.ok, false);
-    assert.equal(invalidOverride.configured, true);
-    assert.match(invalidOverride.error, /not a working test tool/);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("resolveSystemTool appends .exe on Windows for PATH discovery and overrides", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "easylog-tool-win-"));
-  try {
-    const clang = makeExecutable(dir, "clang.exe", "#!/bin/sh\necho clang 1.0\n");
-    const validate = () => true;
-    const base = {
-      envName: "EASYLOG_CC",
-      label: "C compiler",
-      missingMessage: "no C compiler",
-      validate,
-      platform: "win32" as const,
-    };
-
-    const discovered = resolveSystemTool({
-      ...base,
-      names: ["clang", "gcc", "cc"],
-      env: { PATH: dir },
-    });
-    assert.deepEqual(discovered, { ok: true, command: clang });
-
-    const alreadySuffixed = resolveSystemTool({
-      ...base,
-      names: ["clang.exe", "gcc.exe"],
-      env: { PATH: dir },
-    });
-    assert.deepEqual(alreadySuffixed, { ok: true, command: clang }, "names ending in .exe are not doubled");
-
-    const overrideWithoutExtension = resolveSystemTool({
-      ...base,
-      names: ["clang"],
-      env: { PATH: "", EASYLOG_CC: path.join(dir, "clang") },
-    });
-    assert.deepEqual(overrideWithoutExtension, { ok: true, command: clang });
-
-    const missing = resolveSystemTool({
-      ...base,
-      names: ["gcc", "cc"],
-      env: { PATH: dir },
-    });
-    assert.equal(missing.ok, false);
-
-    const posix = resolveSystemTool({
-      ...base,
-      platform: "linux",
-      names: ["clang"],
-      env: { PATH: dir },
-      // Ignore system compilers in the extra macOS/Linux search directories.
-      validate: (command) => command.startsWith(dir + path.sep),
-    });
-    assert.equal(posix.ok, false, "Windows .exe files are not picked up on POSIX");
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
 });
 
 function makeTarGz(files: Record<string, string>): Buffer {

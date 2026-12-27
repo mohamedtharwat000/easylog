@@ -1,12 +1,9 @@
 /**
- * Embedded Lua runtime shared by the system `lua` backend and the wasmoon
- * fallback. The prelude captures print/io.write with source lines, formats
- * value probes, and emits protocol messages. Native Lua writes the messages to
- * stdout (prefixed with ASCII RS); wasmoon injects `__easylog_emit_raw`.
+ * Embedded Lua runtime for wasmoon. The prelude captures print/io.write with
+ * source lines, formats value probes, and emits protocol messages through the
+ * `__easylog_emit_raw` callback injected by the worker backend.
  */
 export const LUA_PRELUDE = String.raw`-- EasyLog Lua runtime prelude.
-local __easylog_raw_io_write = io and io.write or nil
-
 local state = {
   id = 0,
   filename = "",
@@ -95,18 +92,9 @@ local function json_encode(value)
   return "null"
 end
 
-if __easylog_emit_raw == nil then
-  __easylog_emit_raw = function(json)
-    if __easylog_raw_io_write then
-      __easylog_raw_io_write("\30", json, "\n")
-      if io and io.stdout then io.stdout:flush() end
-    end
-  end
-end
-
 local function send_message(message)
   local ok, encoded = pcall(json_encode, message)
-  if ok then __easylog_emit_raw(encoded) end
+  if ok and __easylog_emit_raw then __easylog_emit_raw(encoded) end
 end
 
 local function send_event(event)
@@ -411,16 +399,4 @@ function __easylog_run(id, filename, code)
   send_message({ type = "topLevelSettled", id = state.id })
   send_message({ type = "settled", id = state.id })
 end
-`;
-
-/**
- * Standalone runner for a system `lua` process:
- *   lua runner.lua <code-file> <run-id> <filename>
- */
-export const LUA_NATIVE_RUNNER_SCRIPT = `${LUA_PRELUDE}
-local code_path, id, filename = arg[1], tonumber(arg[2]) or 1, arg[3]
-local handle = assert(io.open(code_path, "r"))
-local source = handle:read("a")
-handle:close()
-__easylog_run(id, filename, source)
 `;

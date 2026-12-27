@@ -39,7 +39,7 @@ export function importFromFile(filePath: string): Promise<any> {
   return dynamicImport(pathToFileURL(filePath).href);
 }
 
-/** Ensure a fallback runtime is unpacked and return its cache directory. */
+/** Ensure a package runtime is unpacked and return its cache directory. */
 export function ensureWorkerRuntime(id: RuntimeId, ctx: WorkerContext): Promise<string> {
   return ensureRuntimeById(id, {
     log: (message) => ctx.status("loading", message),

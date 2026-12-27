@@ -140,7 +140,7 @@ All front ends share `~/.easylog/paused/` and `~/.easylog/disabled`, so starting
 - **Inline values are LSP inlay hints.** The EasyLog Zed adapter starts the shared server in inlay-hint mode. Value-only lines are published as inlay hints whose label is the compact preview and whose tooltip is the full Markdown dialog. Hover the displayed hint after the line to open it.
 - **Errors are inline diagnostics** with red ranges and Problems panel entries; the diagnostic popup includes **Copy Diagnostic**.
 - Keep both `"diagnostics": { "inline": { "enabled": true } }` and `"inlay_hints": { "enabled": true }` in Zed settings. With inlay hints disabled, only errors are shown inline.
-- **Zed starts the server with Node.js.** The Rust extension locates Zed's managed Node runtime via `zed::node_binary_path()`, falling back to `node` from the worktree shell environment, and writes the embedded server, runner, and fallback-worker bundles into the extension's work directory.
+- **Zed starts the server with Node.js.** The Rust extension locates Zed's managed Node runtime via `zed::node_binary_path()`, falling back to `node` from the worktree shell environment, and writes the embedded server, runner, and package-runtime worker bundles into the extension's work directory.
 - **Start/stop actions are tasks** (`bin/easylog-toggle`), as described above.
 - **To keep EasyLog installed but disabled for some languages**, exclude it from the language server list:
 
@@ -216,35 +216,29 @@ All settings are optional and have the same names, defaults, and ranges in both 
 - Changes apply at runtime without restarting the editor. Settings nested under an `"easylog"` or `"easyLog"` key in configuration notifications are also accepted by the server.
 - Runner processes exit after 30 seconds without a run (`EASYLOG_RUNNER_IDLE_MS` overrides this for testing), so opening many tabs does not keep one runner process per tab alive indefinitely. A fresh runner starts automatically on the next edit, and previously published values remain visible until then.
 
-**Runtimes and fallbacks:**
+**Runtimes:**
 
-Each language uses the system runtime when one is found and exactly one pinned WebAssembly fallback otherwise. Overrides are checked first and fail loudly (an error diagnostic naming the variable) instead of falling back silently.
+JavaScript/TypeScript use the built-in Node.js VM runner. Python, Lua, and C/C++ always run from pinned npm/WebAssembly packages; EasyLog does not discover or use system Python, Lua, or C/C++ toolchains, and legacy `EASYLOG_PYTHON`, `EASYLOG_LUA`, `EASYLOG_CC`, and `EASYLOG_CXX` overrides are ignored.
 
-| Language | System runtime discovery order | Fallback | Override |
-| --- | --- | --- | --- |
-| Python | `python3`, `python` on `PATH` (Windows: `python.exe`, `python3.exe`, then the `py -3` launcher), then `/opt/homebrew/bin`, `/usr/local/bin`, `/opt/local/bin`, `/usr/bin` on macOS/Linux | Pyodide (`pyodide@314.0.8`) | `EASYLOG_PYTHON` |
-| Lua | `lua`, `lua5.4`, `lua54`, `lua5.3`, `lua53` (Windows: `.exe` names; needs Lua 5.2+; verified with `lua -v`) | wasmoon (`wasmoon@1.16.0`) | `EASYLOG_LUA` |
-| C | `clang`, `gcc`, `cc` (Windows: `.exe` names; verified with `--version`) | Clang WASM (`@live-codes/clang-wasm@0.3.0`) | `EASYLOG_CC` |
-| C++ | `clang++`, `g++`, `c++` (Windows: `.exe` names; verified with `--version`) | Clang WASM (`@live-codes/clang-wasm@0.3.0`) | `EASYLOG_CXX` |
+| Language | Runtime | Package |
+| --- | --- | --- |
+| Python | Pyodide (CPython in WebAssembly) | `pyodide@314.0.8` |
+| Lua | wasmoon (Lua 5.4 in WebAssembly) | `wasmoon@1.16.0` |
+| C | Clang WASM with bundled sysroot | `@live-codes/clang-wasm@0.3.0` |
+| C++ | Clang WASM with bundled sysroot | `@live-codes/clang-wasm@0.3.0` |
 
-- **Windows:** system runtimes are discovered on `PATH` as `.exe` files (`python.exe`, `lua.exe`, `clang.exe`, `gcc.exe`, `clang++.exe`, `g++.exe`, …). An override may omit `.exe` (`EASYLOG_CC=C:\LLVM\bin\clang`). MSVC `cl.exe` is not used; install Clang or GCC (for example LLVM or MSYS2/MinGW) or let the Clang WASM fallback run.
-- **macOS/Linux:** the extra `/opt/homebrew/bin`, `/usr/local/bin`, `/opt/local/bin`, and `/usr/bin` directories are searched after `PATH`.
-
-- Fallback packages are downloaded from npm on first use, checked against pinned SHA-512 hashes, and unpacked into `~/.easylog/runtimes/<id>/<version>/`. Both editors share the cache, and later runs work offline. `EASYLOG_RUNTIME_DIR` moves the cache root.
-- Fallback runtimes execute in a forked Node worker (`server/dist/easylog-worker.cjs`). While a worker is loading or compiling, the server answers heartbeats on its behalf; once user code starts, the normal `syncTimeoutMs` watchdog applies, and the worker is killed with `SIGKILL` if it stops responding.
-- Native C/C++ compilation has a fixed 30-second limit that is separate from `timeoutMs`; the compiled program is then limited by `timeoutMs`. Native C, C++, and Lua runs are one-shot processes per run: each edit compiles and/or executes fresh, and exceeding `timeoutMs` kills the process and reports a timeout error.
-- Native Lua and C/C++ runners answer heartbeats themselves, so an edit never waits on a hung previous process; `RunnerClient` cancels and replaces the transport when a new run starts.
+- Runtime packages are downloaded from npm on first use, checked against pinned SHA-512 hashes, and unpacked into `~/.easylog/runtimes/<id>/<version>/`. Both editors share the cache, and later runs work offline. `EASYLOG_RUNTIME_DIR` moves the cache root. Downloads and compilation do not count against `timeoutMs` or `syncTimeoutMs`.
+- Package runtimes execute in a forked Node worker (`server/dist/easylog-worker.cjs`). While the worker is loading or compiling, the server answers heartbeats on its behalf; once user code starts, the normal `syncTimeoutMs` watchdog applies, and the worker is killed with `SIGKILL` if it stops responding. The next edit starts a fresh worker.
+- **Python (Pyodide):** the document folder and workspace cwd are mounted read-write into Pyodide's virtual filesystem, so local imports and relative file reads work. On Windows, host drive paths are translated into POSIX mount points under `/easylog-host/`. Top-level `await` and `asyncio` tasks are limited by `timeoutMs`; blocking Python code is stopped by `syncTimeoutMs`. Threads, subprocesses, `input()`, and third-party C-extension wheels are not available.
+- **Lua (wasmoon):** each edit runs in a fresh Lua 5.4 state. Blocking Lua code is stopped by `syncTimeoutMs`.
+- **C/C++ (Clang WASM):** each edit compiles the instrumented source and runs the program with the bundled sysroot. Compilation happens in the worker while the server answers heartbeats; blocking program code is stopped by `syncTimeoutMs`. Extra include/link flags, system libraries, and project build systems are not supported.
 
 **Environment variables and advanced overrides:**
 
 | Variable | Used by | Purpose |
 | --- | --- | --- |
-| `EASYLOG_PYTHON` | Server / Python transport | Path to the Python 3 interpreter to use instead of auto-discovery. Must be a working Python 3. |
-| `EASYLOG_LUA` | Server / Lua transport | Path to a Lua 5.2+ interpreter. Must pass `lua -v`. |
-| `EASYLOG_CC` | Server / C transport | Path to the C compiler (`clang`, `gcc`, or compatible). |
-| `EASYLOG_CXX` | Server / C++ transport | Path to the C++ compiler (`clang++`, `g++`, or compatible). |
-| `EASYLOG_RUNTIME_DIR` | Runtime cache | Override the fallback runtime cache root (default `~/.easylog/runtimes`). |
-| `EASYLOG_WORKER_ENTRY` | Fallback worker transport | Override the bundled `easylog-worker.cjs` path (mainly for testing). |
+| `EASYLOG_RUNTIME_DIR` | Runtime cache | Override the package runtime cache root (default `~/.easylog/runtimes`). |
+| `EASYLOG_WORKER_ENTRY` | Package runtime worker transport | Override the bundled `easylog-worker.cjs` path (mainly for testing). |
 | `EASYLOG_DEBUG_LOG` | Server | Path to a file for a detailed trace of LSP messages, runs, and published diagnostics. |
 | `EASYLOG_RUNNER_IDLE_MS` | Runner lifecycle | Idle timeout before an unused runner process exits (default 30000 ms). |
 | `EASYLOG_PAUSE_DIR` | Pause store / CLI | Override the per-file override directory (default `~/.easylog/paused`). |
@@ -269,7 +263,7 @@ Each language uses the system runtime when one is found and exactly one pinned W
 
 - `path` overrides the Node.js executable (defaults to Zed's Node runtime, then `node` from the shell environment).
 - `arguments` overrides the server entry arguments; normally leave this unset.
-- `env` adds environment variables, for example `EASYLOG_DEBUG_LOG=/path/to/file`, `EASYLOG_PYTHON=/path/to/python3`, or `EASYLOG_RUNTIME_DIR=/path/to/runtimes`.
+- `env` adds environment variables, for example `EASYLOG_DEBUG_LOG=/path/to/file` or `EASYLOG_RUNTIME_DIR=/path/to/runtimes`.
 
 ## Tips and recipes
 

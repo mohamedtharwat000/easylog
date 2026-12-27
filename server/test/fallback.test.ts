@@ -1,40 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
-
 import { instrumentC } from "../src/c-instrument";
 import { instrumentLua } from "../src/lua-instrument";
 import { WorkerTransport } from "../src/runner-transport";
-import { runtimeDirectory } from "../src/runtimes/cache";
-import { runtimeDefinition } from "../src/runtimes/catalog";
-import type { RuntimeId } from "../src/runtimes/catalog";
+import { runtimeCached } from "./helpers";
 
 interface RunOutcome {
   events: Array<Record<string, any>>;
   settled: boolean;
-}
-
-/**
- * True when a fallback runtime is already unpacked locally, so tests never
- * trigger a network download. Run `npm test` once after using the fallback
- * (or pre-populate `EASYLOG_RUNTIME_DIR`) to enable these integration tests.
- */
-function runtimeCached(id: RuntimeId): boolean {
-  const definition = runtimeDefinition(id);
-  try {
-    const marker = JSON.parse(
-      fs.readFileSync(path.join(runtimeDirectory(definition), "runtime.json"), "utf8"),
-    );
-    return (
-      marker.id === definition.id &&
-      marker.version === definition.version &&
-      Array.isArray(marker.packages) &&
-      marker.packages.length === definition.packages.length
-    );
-  } catch {
-    return false;
-  }
 }
 
 interface PendingRun {
@@ -96,7 +69,9 @@ class WorkerSession {
         this.fail(new Error(`Timed out waiting for ${message.runtime} run to settle`));
       }, timeoutMs);
       this.pending = { events: [], resolve, reject, timer };
-      if (!this.transport.send({ type: "run", ...message })) {
+      // Deliberately omit `runtime`: WorkerTransport must stamp its own runtime.
+      const { runtime: _runtime, ...payload } = message;
+      if (!this.transport.send({ type: "run", ...payload })) {
         this.fail(new Error("Unable to send run message to the worker"));
       }
     });
@@ -108,7 +83,7 @@ class WorkerSession {
   }
 }
 
-test("worker reports an error event for an unknown fallback runtime and stays usable", async () => {
+test("worker reports an error event for an unknown package runtime and stays usable", async () => {
   const session = new WorkerSession("unknown-runtime");
   try {
     const outcome = await session.run({
@@ -123,14 +98,14 @@ test("worker reports an error event for an unknown fallback runtime and stays us
     assert.equal(outcome.settled, true);
     assert.equal(outcome.events.length, 1);
     assert.equal(outcome.events[0].kind, "error");
-    assert.match(String(outcome.events[0].preview), /Unknown fallback runtime/);
+    assert.match(String(outcome.events[0].preview), /Unknown runtime/);
     assert.match(String(outcome.events[0].text), /unknown-runtime/);
   } finally {
     session.kill();
   }
 });
 
-test("wasmoon fallback runs Lua with probes, logs, and top-level errors", { skip: !runtimeCached("wasmoon") }, async () => {
+test("wasmoon runtime runs Lua with probes, logs, and top-level errors", { skip: !runtimeCached("wasmoon") }, async () => {
   const session = new WorkerSession("wasmoon");
   try {
     const source = [
@@ -181,14 +156,13 @@ test("wasmoon fallback runs Lua with probes, logs, and top-level errors", { skip
   }
 });
 
-test("wasmoon fallback can be killed while stuck in a blocking Lua loop", { skip: !runtimeCached("wasmoon") }, async () => {
+test("wasmoon runtime can be killed while stuck in a blocking Lua loop", { skip: !runtimeCached("wasmoon") }, async () => {
   const session = new WorkerSession("wasmoon");
   const transport = session.transport;
   try {
     transport.send({
       type: "run",
       id: 21,
-      runtime: "wasmoon",
       code: "while true do end\n",
       filename: "/tmp/loop.lua",
       showValues: false,
@@ -214,7 +188,7 @@ test("wasmoon fallback can be killed while stuck in a blocking Lua loop", { skip
   }
 });
 
-test("Pyodide fallback runs Python with probes, output, and top-level await", { skip: !runtimeCached("pyodide") }, async () => {
+test("Pyodide runtime runs Python with probes, output, and top-level await", { skip: !runtimeCached("pyodide") }, async () => {
   const session = new WorkerSession("pyodide");
   try {
     const outcome = await session.run({
@@ -260,7 +234,7 @@ test("Pyodide fallback runs Python with probes, output, and top-level await", { 
   }
 });
 
-test("Clang WASM fallback compiles and runs C with probes", { skip: !runtimeCached("clang") }, async () => {
+test("Clang WASM runtime compiles and runs C with probes", { skip: !runtimeCached("clang") }, async () => {
   const session = new WorkerSession("clang");
   try {
     const source = [

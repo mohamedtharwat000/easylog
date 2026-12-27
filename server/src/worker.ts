@@ -1,12 +1,13 @@
 /**
- * Bundled fallback worker (`dist/easylog-worker.cjs`) that hosts the JS/WASM
- * runtimes: Pyodide for Python, wasmoon for Lua, and Clang WASM for C/C++.
+ * Bundled runtime worker (`dist/easylog-worker.cjs`) that hosts the pinned
+ * package runtimes: Pyodide for Python, wasmoon for Lua, and Clang WASM for
+ * C/C++.
  *
  * It runs as a forked Node child process speaking IPC messages. The parent
  * (`WorkerTransport`) uses the same JSON messages as the other runners, plus
  * `ping`/`pong` heartbeats and `status` phase updates. Compilation and await
  * points leave the event loop free to answer pings; a blocking WASM call does
- * not, which is how the parent's watchdog detects a stuck fallback program.
+ * not, which is how the parent's watchdog detects a stuck program.
  */
 
 import { singleLinePreview } from "./event-limiter";
@@ -48,7 +49,7 @@ async function runBackend(message: WorkerRunMessage, ctx: WorkerContext): Promis
       await runClang(message, ctx);
       return;
     default:
-      throw new Error(`Unknown fallback runtime: ${String(message.runtime)}`);
+      throw new Error(`Unknown runtime: ${String(message.runtime)}`);
   }
 }
 
@@ -78,8 +79,8 @@ async function handleRun(message: WorkerRunMessage): Promise<void> {
     }
   } catch (error) {
     const reason = errorMessage(error);
-    const label = RUNTIME_LABELS[String(message.runtime)] ?? String(message.runtime ?? "fallback");
-    const preview = singleLinePreview(reason.split("\n")[0] || "fallback runtime failed");
+    const label = RUNTIME_LABELS[String(message.runtime)] ?? String(message.runtime ?? "package");
+    const preview = singleLinePreview(reason.split("\n")[0] || "package runtime failed");
     ctx.emit({
       type: "events",
       id,
@@ -91,7 +92,7 @@ async function handleRun(message: WorkerRunMessage): Promise<void> {
           endLine: 0,
           endColumn: 1,
           preview,
-          text: `EasyLog could not run this file with the ${label} fallback runtime.\n\n${reason}`,
+          text: `EasyLog could not run this file with the ${label} runtime.\n\n${reason}`,
         },
       ],
     });

@@ -1,7 +1,7 @@
 /**
  * Lazy, checksum-verified runtime cache shared by Zed and VS Code.
  *
- * Fallback runtimes are never embedded in the extension. On first use their
+ * Package runtimes are never embedded in the extension. On first use their
  * pinned npm tarballs are downloaded to `~/.easylog/runtimes/<id>/<version>/`
  * (override with EASYLOG_RUNTIME_DIR), verified against the pinned SHA-512
  * integrity, unpacked into a node_modules-shaped tree, and marked complete.
@@ -26,7 +26,7 @@ export interface EnsureRuntimeOptions {
   log?: (message: string) => void;
 }
 
-/** Root directory that holds every fallback runtime version. */
+/** Root directory that holds every package runtime version. */
 function runtimeRoot(): string {
   const override = String(process.env[CACHE_DIR_ENV] || "").trim();
   return override ? path.resolve(override) : path.join(os.homedir(), ".easylog", "runtimes");
@@ -136,7 +136,7 @@ async function installRuntime(
     fs.rmSync(temp, { recursive: true, force: true });
     const reason = error instanceof Error ? error.message : String(error);
     throw new Error(
-      `Unable to prepare the ${definition.label} ${definition.version} fallback runtime: ${reason}`,
+      `Unable to prepare the ${definition.label} ${definition.version} runtime: ${reason}`,
     );
   }
 }

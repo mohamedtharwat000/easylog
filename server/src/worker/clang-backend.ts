@@ -1,5 +1,5 @@
 /**
- * Compile-and-run backend shared by the C and C++ wasm fallbacks, powered by
+ * Compile-and-run backend shared by the C and C++ package runtimes, powered by
  * `@live-codes/clang-wasm` (Clang compiled to WebAssembly).
  *
  * The low-level toolchain is used instead of `createCompiler().run()` so the

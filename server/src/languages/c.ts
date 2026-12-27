@@ -1,9 +1,8 @@
 import { RunnerClient } from "../runner-client";
 import type { RunnerDocument, RunnerHost } from "../runner-client";
 import type { RunnerTransport } from "../runner-transport";
-import { StartFailureTransport, WorkerTransport } from "../runner-transport";
+import { WorkerTransport } from "../runner-transport";
 import { instrumentC } from "../c-instrument";
-import { CProcessTransport, resolveCCompiler } from "../c-transport";
 import type { CLanguage } from "../c-runtime-script";
 import type { LanguageAdapter, LanguageDocumentInfo, LanguageRunRequest } from "./types";
 
@@ -28,19 +27,12 @@ const CPP_INFO: CLanguageInfo = {
   extensions: [".cpp", ".cc", ".cxx", ".c++", ".hpp", ".hh", ".hxx", ".h++", ".ipp", ".tpp"],
 };
 
-/**
- * Pick the C/C++ runtime: the local compiler `resolveCCompiler` found when
- * available, otherwise the Clang WASM fallback in the worker process. An
- * explicit broken EASYLOG_CC / EASYLOG_CXX override fails loudly.
- */
-function createCTransport(language: CLanguage): RunnerTransport {
-  const resolution = resolveCCompiler(language);
-  if (resolution.ok) return new CProcessTransport(language, resolution.command);
-  if (resolution.configured) return new StartFailureTransport(resolution.error);
+/** C/C++ compiles and runs in the pinned Clang WASM package inside the worker. */
+function createCTransport(): RunnerTransport {
   return new WorkerTransport("clang");
 }
 
-/** Runtime family for C or C++: system compiler first, Clang WASM fallback. */
+/** C/C++ runtime family backed by the pinned Clang WASM package. */
 export class CLanguageAdapter implements LanguageAdapter {
   readonly language: CLanguage;
   readonly id: string;
@@ -62,13 +54,13 @@ export class CLanguageAdapter implements LanguageAdapter {
   }
 
   createRunner(host: RunnerHost, doc: RunnerDocument): RunnerClient {
-    const language = this.language;
-    return new RunnerClient(host, doc, () => createCTransport(language));
+    return new RunnerClient(host, doc, createCTransport);
   }
 
   createRunMessage(request: LanguageRunRequest): Record<string, unknown> {
     return {
       id: request.id,
+      language: this.language,
       code: instrumentC(request.code, this.language, request.showValues),
       filename: request.filename,
       showValues: request.showValues,

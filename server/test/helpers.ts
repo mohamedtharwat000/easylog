@@ -5,6 +5,31 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
+import { runtimeDirectory } from "../src/runtimes/cache";
+import { runtimeDefinition, type RuntimeId } from "../src/runtimes/catalog";
+
+/**
+ * True when a package runtime is already unpacked locally, so tests never
+ * trigger a network download. Pre-populate `EASYLOG_RUNTIME_DIR` (or run the
+ * language once in an editor) to enable the integration tests that use it.
+ */
+export function runtimeCached(id: RuntimeId): boolean {
+  const definition = runtimeDefinition(id);
+  try {
+    const marker = JSON.parse(
+      fs.readFileSync(path.join(runtimeDirectory(definition), "runtime.json"), "utf8"),
+    );
+    return (
+      marker.id === definition.id &&
+      marker.version === definition.version &&
+      Array.isArray(marker.packages) &&
+      marker.packages.length === definition.packages.length
+    );
+  } catch {
+    return false;
+  }
+}
+
 export const SERVER_ENTRY =
   process.env.EASYLOG_SERVER_ENTRY || path.join(__dirname, "..", "dist", "easylog-server.cjs");
 

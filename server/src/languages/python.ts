@@ -1,13 +1,7 @@
 import { RunnerClient } from "../runner-client";
 import type { RunnerDocument, RunnerHost } from "../runner-client";
 import type { RunnerTransport } from "../runner-transport";
-import {
-  PythonProcessTransport,
-  StartFailureTransport,
-  WorkerTransport,
-  resolvePythonInterpreter,
-} from "../runner-transport";
-import { PYTHON_RUNNER_SCRIPT } from "../python-runner-script";
+import { WorkerTransport } from "../runner-transport";
 import type { LanguageAdapter, LanguageDocumentInfo, LanguageRunRequest } from "./types";
 
 /** Normalize separators so ignore rules work for Windows paths too. */
@@ -15,19 +9,12 @@ function normalizedPath(filename: string): string {
   return filename.replace(/\\/g, "/").toLowerCase();
 }
 
-/**
- * Pick the Python runtime: the system `python3` when available, otherwise the
- * Pyodide fallback in the worker process. An explicit EASYLOG_PYTHON override
- * that is broken must fail loudly instead of silently using another runtime.
- */
+/** Python runs in the pinned Pyodide package inside the runtime worker. */
 function createPythonTransport(): RunnerTransport {
-  const resolution = resolvePythonInterpreter();
-  if (resolution.ok) return new PythonProcessTransport(PYTHON_RUNNER_SCRIPT);
-  if (resolution.configured) return new StartFailureTransport(resolution.error);
   return new WorkerTransport("pyodide");
 }
 
-/** Python runtime family backed by python3, or Pyodide when Python is missing. */
+/** Python runtime family backed by the pinned Pyodide package. */
 export class PythonLanguageAdapter implements LanguageAdapter {
   readonly id = "python";
   readonly displayName = "Python";

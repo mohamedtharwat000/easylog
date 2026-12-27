@@ -4,8 +4,8 @@
  * Instrumented C/C++ programs print sentinel records to stdout (`\x1eL<line>`
  * before statements and `\x1eV<line>\t...` after probed statements). Plain
  * stdout between sentinels is console output; its line attribution comes from
- * the most recent statement marker. The same parser serves the native
- * compiler transport and the Clang WASM worker.
+ * the most recent statement marker. The parser serves the Clang WASM
+ * runtime in the worker.
  */
 
 import type { CLanguage } from "./c-runtime-script";

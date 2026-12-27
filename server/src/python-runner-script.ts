@@ -1,6 +1,6 @@
 /**
- * Embedded source for the Python runner process. It is written to a temp
- * file and executed with the user's Python 3 interpreter (see runner-transport.ts).
+ * Embedded source for the Python runner. It is executed inside Pyodide by the
+ * runtime worker (see server/src/worker/pyodide-backend.ts).
  */
 export const PYTHON_RUNNER_SCRIPT = `"""EasyLog Python runner.
 

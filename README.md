@@ -43,32 +43,36 @@ console.log("total:", total);  // ← EasyLog shows: total: 37
 - **Errors where they happen** — runtime errors are underlined on the throwing line with the full JS stack, Python traceback, or Lua traceback; C/C++ compile errors point at your original source line and failed runs show stderr and exit status.
 - **Real project imports** — relative TS/JS/JSON modules, dynamic imports, `tsconfig.json`/`jsconfig.json` aliases, `node_modules` packages (including extensionless ESM subpaths), and local Python modules.
 - **Async-aware** — timers, promises, `fetch`, and top-level `await` are tracked while a run is active, with a watchdog for blocking code.
-- **Works without extra installs** — every language has a system runtime first and one automatic WebAssembly fallback when the system runtime is missing.
+- **Deterministic, package-only runtimes** — Python (Pyodide), Lua (wasmoon), and C/C++ (Clang WASM) run from pinned npm/WebAssembly packages, so behavior is the same on every machine without relying on system interpreters or compilers.
 - **Explicit start / stop** — four idempotent actions, stored outside the editors and shared between Zed and VS Code.
 
 ## Supported languages
 
-| Language | Extensions | System runtime (default) | Fallback when missing | Language IDs |
-| --- | --- | --- | --- | --- |
-| JavaScript / JSX | `.js`, `.jsx`, `.mjs`, `.cjs` | Node.js VM runner | none (built in) | `javascript`, `javascriptreact` |
-| TypeScript / TSX | `.ts`, `.tsx`, `.mts`, `.cts` | Node.js VM runner | none (built in) | `typescript`, `typescriptreact` |
-| Python | `.py`, `.pyw` | Python 3 (`python3`, `python`) | Pyodide (`pyodide@314.0.8`) | `python` |
-| Lua | `.lua` | Lua 5.2+ (`lua`, `lua5.4`, `lua5.3`) | wasmoon (`wasmoon@1.16.0`) | `lua` |
-| C | `.c`, `.h` | Clang or GCC (`clang`, `gcc`, `cc`) | Clang WASM (`@live-codes/clang-wasm@0.3.0`) | `c` |
-| C++ | `.cpp`, `.cc`, `.cxx`, `.c++`, `.hpp`, `.hh`, `.hxx`, `.h++`, `.ipp`, `.tpp` | Clang or GCC (`clang++`, `g++`, `c++`) | Clang WASM (`@live-codes/clang-wasm@0.3.0`) | `cpp` |
+| Language | Extensions | Runtime | Language IDs |
+| --- | --- | --- | --- |
+| JavaScript / JSX | `.js`, `.jsx`, `.mjs`, `.cjs` | Node.js VM runner (built in) | `javascript`, `javascriptreact` |
+| TypeScript / TSX | `.ts`, `.tsx`, `.mts`, `.cts` | Node.js VM runner (built in) | `typescript`, `typescriptreact` |
+| Python | `.py`, `.pyw` | Pyodide (`pyodide@314.0.8`) | `python` |
+| Lua | `.lua` | wasmoon (`wasmoon@1.16.0`, Lua 5.4) | `lua` |
+| C | `.c`, `.h` | Clang WASM (`@live-codes/clang-wasm@0.3.0`) | `c` |
+| C++ | `.cpp`, `.cc`, `.cxx`, `.c++`, `.hpp`, `.hh`, `.hxx`, `.h++`, `.ipp`, `.tpp` | Clang WASM (`@live-codes/clang-wasm@0.3.0`) | `cpp` |
 
 - Skipped: `*.d.ts`/`*.d.mts`/`*.d.cts`, `node_modules`, `.pyi` stubs, `__pycache__`, `site-packages`, `dist-packages`.
 - TypeScript types, interfaces, enums, classes, generics, and JSX are transformed on the fly by Babel — no build step or project config. JSX uses Babel's automatic runtime, so `react` must be installed.
 - Zed registers `JavaScript`, `TypeScript`, `TSX`, `Python`, `Lua`, `C`, and `C++` (JSX files are handled as JavaScript). VS Code activates on the language IDs above (users also need the matching language extension installed for non-JS languages).
 
-### Runtimes and fallbacks
+### Runtimes
 
-EasyLog uses at most two runtimes per language: the system interpreter or compiler when present, and exactly one pinned npm/WebAssembly package when it is missing.
+EasyLog does not depend on a system Python, Lua, or C/C++ toolchain. JavaScript and TypeScript use the built-in Node.js VM runner; Python, Lua, and C/C++ each run from one pinned npm/WebAssembly package:
 
-- **Fallbacks are downloaded on first use**, never bundled in the VSIX or Zed WASM. Each npm tarball is pinned to a version and SHA-512 integrity hash, unpacked into `~/.easylog/runtimes/<id>/<version>/`, and reused by both editors. `EASYLOG_RUNTIME_DIR` overrides the cache location. The download and its approximate size are logged in the **EasyLog** output channel; compilation and downloads do not count against `timeoutMs`.
-- **Fallback execution:** Pyodide, wasmoon, and Clang WASM run inside a forked worker process, so a blocking WebAssembly loop can always be killed. A watchdog (`syncTimeoutMs`) stops stuck fallback programs and the next edit starts a fresh worker.
-- **Explicit overrides fail loudly:** `EASYLOG_PYTHON`, `EASYLOG_LUA`, `EASYLOG_CC`, and `EASYLOG_CXX` point at a specific runtime. If the override is missing or broken, EasyLog reports an error and does **not** silently fall back to WebAssembly.
-- **Not shipped yet:** Java (`@live-codes/java-wasm` is browser-only and needs a Node worker shim), Rust, Go, Ruby, PHP, and SQL. See **[docs/RUNTIME-AUDIT.md](docs/RUNTIME-AUDIT.md)** for the 2026-12-26 audit and the reasons.
+- **Python — Pyodide (`pyodide@314.0.8`):** CPython compiled to WebAssembly, with its standard library. The document folder and workspace are mounted read-write into Pyodide's virtual filesystem, so local module imports and relative file reads work. Top-level `await` and `asyncio` tasks run on Pyodide's event loop with `timeoutMs`; blocking code is stopped by `syncTimeoutMs`. Threads, subprocesses, `input()`, and third-party C-extension wheels are not available.
+- **Lua — wasmoon (`wasmoon@1.16.0`):** a real Lua 5.4 VM in WebAssembly. Each edit runs in a fresh Lua state.
+- **C/C++ — Clang WASM (`@live-codes/clang-wasm@0.3.0`):** Clang 22 compiled to WebAssembly with its bundled sysroot. Each edit compiles the instrumented source and runs the program. Extra include/link flags, third-party libraries, and project build systems are not supported.
+
+- **Downloaded on first use, never bundled:** each npm tarball is pinned to a version and SHA-512 integrity hash, unpacked into `~/.easylog/runtimes/<id>/<version>/`, and reused by both editors. `EASYLOG_RUNTIME_DIR` overrides the cache location. Download progress and errors are logged in the **EasyLog** output channel; downloads and compilation do not count against `timeoutMs` or `syncTimeoutMs`.
+- **Process isolation:** package runtimes execute in a forked worker process (`server/dist/easylog-worker.cjs`), so a blocking WebAssembly loop can always be killed. While the worker is loading or compiling, the server answers heartbeats on its behalf; once user code is running, the normal `syncTimeoutMs` watchdog applies. A stuck run is stopped with a timeout error and the next edit starts a fresh worker.
+- **No runtime overrides:** legacy `EASYLOG_PYTHON`, `EASYLOG_LUA`, `EASYLOG_CC`, and `EASYLOG_CXX` variables are ignored.
+- **Not shipped yet:** Java, Rust, Go, Ruby, and PHP. `@live-codes/java-wasm` is the recommended next adapter: it runs in Node with a small worker shim, but is not enabled yet. See **[docs/RUNTIME-AUDIT.md](docs/RUNTIME-AUDIT.md)** for the audit, package comparisons, and reasons.
 
 ## Quick start
 
@@ -76,7 +80,7 @@ EasyLog uses at most two runtimes per language: the system interpreter or compil
 
 - **Editor:** Zed 1.33.0+ (extension API `0.7.0`) **or** VS Code 1.90.0+.
 - **Node.js 20+** for Zed (Zed's managed runtime is preferred; otherwise `node` on `PATH`). VS Code uses its own built-in runtime.
-- **Optional system runtimes:** Python 3 (`python3`, then `python`), Lua 5.2+ (`lua`, `lua5.4`, `lua5.3`), and Clang or GCC (`clang`/`gcc`/`cc`, `clang++`/`g++`/`c++`). On Windows these are found as `python.exe` / `python3.exe` (or the `py -3` launcher), `lua.exe`, and `clang.exe` / `gcc.exe` etc. on `PATH`; MSVC `cl.exe` is not used. When one is missing, the matching WebAssembly fallback is downloaded on first use (override with `EASYLOG_PYTHON`, `EASYLOG_LUA`, `EASYLOG_CC`, `EASYLOG_CXX`).
+- **No Python, Lua, or C/C++ toolchain required:** the pinned package runtime for a language is downloaded once on first use into `~/.easylog/runtimes/` (network access is required for that first run; afterwards it works offline).
 - **Building from source:** Node.js 20+ with npm; for Zed also Rust with the `wasm32-wasip2` target.
 
 ### VS Code
@@ -135,7 +139,7 @@ console.log("sorted:", [...values].sort());
 
 You should see `sorted: [ 1, 1, 3, 4, 5 ]` after the log line. Hover the output in Zed, or the source line in VS Code, for the full dialog.
 
-If nothing appears, check the **EasyLog** output channel in VS Code, Zed's `diagnostics.inline.enabled` and `inlay_hints.enabled`, workspace trust, and that `node` (for Zed) is available. The output channel also shows fallback runtime downloads and errors.
+If nothing appears, check the **EasyLog** output channel in VS Code, Zed's `diagnostics.inline.enabled` and `inlay_hints.enabled`, workspace trust, and that `node` (for Zed) is available. The output channel also shows package runtime downloads and errors.
 
 ## How to use EasyLog
 
@@ -166,7 +170,7 @@ print("metadata:", {"ok": True})  # pretty-printed as JSON in the dialog
 - Supported JS console methods: `log`, `info`, `warn`, `error`, `debug`, `dir`, `table`, `trace`, `assert`, `time`/`timeLog`/`timeEnd`, `count`/`countReset`. `warn` and `error` add a `[warn] ` / `[error] ` prefix; a thrown `Error` is what creates a red error diagnostic.
 - Python captures `print()` to stdout/stderr and direct `sys.stdout` / `sys.stderr` writes.
 - Lua captures `print()` and `io.write()`.
-- C/C++ capture program stdout and stderr. Plain output is attributed to the last executed statement (EasyLog instruments each statement with a line marker), and both native compilers and the Clang WASM fallback use the same mapping.
+- C/C++ capture program stdout and stderr. Plain output is attributed to the last executed statement (EasyLog instruments each statement with a line marker); the same mapping applies to Clang WASM compile and runtime diagnostics.
 - A single string argument that looks like a JSON object or array is parsed and pretty-printed automatically. Multiple arguments are formatted like Node's `console.log`, Python's `print()`, or Lua's `print()`.
 
 ### 2. Automatic value probes (`showValues`)
@@ -247,7 +251,7 @@ for (let n = 1; n <= 7; n += 1) console.log("n", n);
 
 **Imports and aliases.** Relative `import`/`require` and dynamic `import()` resolve `.ts/.tsx/.js/.jsx/.mjs/.cjs/.mts/.cts/.json`; `tsconfig.json`/`jsconfig.json` `paths`, `baseUrl`, and `extends` work; `node_modules` packages load from the file's location, including ESM packages with extensionless subpath imports. Node built-ins work. Output logged while evaluating an imported module is not attributed to your document's lines; logs from functions it exports are attributed to the calling line in your file. Python resolves local modules from the document folder and project working directory.
 
-**Async work.** `setTimeout`, `setInterval`, promises, `fetch`, and top-level `await` are collected while a run is active, up to `timeoutMs` (default 5000 ms). Python `asyncio` tasks and top-level `await` follow the same window. Blocking code (e.g. `while (true) {}`) is stopped by the `syncTimeoutMs` watchdog (default 3000 ms) and restarted on the next edit. Native Lua and C/C++ programs are killed when they exceed `timeoutMs`; C/C++ compilation has its own 30-second limit that is separate from `timeoutMs`. `input()` is not available in Python because stdin carries the runner protocol.
+**Async work.** `setTimeout`, `setInterval`, promises, `fetch`, and top-level `await` are collected while a run is active, up to `timeoutMs` (default 5000 ms). Python `asyncio` tasks and top-level `await` follow the same window. Blocking code (e.g. `while (true) {}`) is stopped by the `syncTimeoutMs` watchdog (default 3000 ms) and restarted on the next edit; this applies to every language, including Lua and C/C++ running in the package runtime worker. `input()` is not supported in Python and raises an error.
 
 ### 6. Start and stop: per file or globally
 
@@ -306,12 +310,13 @@ Zed ──LSP──▶ Rust WASM extension (src/lib.rs)
 VS Code ──LSP──▶ VS Code adapter (vscode/) ──▶ LSP server (server/src/main.ts → server.ts)
                                                    │ language adapter + runner transport
                                                    ├── Node VM runner (JavaScript/TypeScript)
-                                                   ├── Python 3 runner (embedded script)
-                                                   ├── Lua runner and C/C++ compiler + program (one-shot processes)
-                                                   └── Fallback worker (Pyodide, wasmoon, Clang WASM)
+                                                   └── Package runtime worker (server/src/worker.ts)
+                                                        ├── Pyodide (Python)
+                                                        ├── wasmoon (Lua)
+                                                        └── Clang WASM (C/C++)
 ```
 
-Both editors speak LSP to the same server. Language support is dependency-inverted behind a `LanguageAdapter` interface and injected at the composition root, so the server has no hard-coded JavaScript branches. Each adapter prefers its system runtime and falls back to one checksum-verified WebAssembly package hosted by the worker. The VS Code adapter ships a minimal dependency-free LSP client; tests cover instrumentation, adapters, runtime cache, fallbacks, LSP, and DI.
+Both editors speak LSP to the same server. Language support is dependency-inverted behind a `LanguageAdapter` interface and injected at the composition root, so the server has no hard-coded JavaScript branches. JavaScript/TypeScript reuse the built-in Node VM runner, while every other supported language runs from one checksum-verified npm/WebAssembly package hosted by the worker. The VS Code adapter ships a minimal dependency-free LSP client; tests cover instrumentation, adapters, runtime cache, package runtimes, LSP, and DI.
 
 The full request pipeline, project tree, adapter interfaces, and a step-by-step **Adding a new language** guide live in **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**.
 
@@ -320,13 +325,13 @@ The full request pipeline, project tree, adapter interfaces, and a step-by-step 
 ```sh
 npm --prefix server ci
 npm run typecheck
-npm test                 # 109 server unit + LSP integration tests
+npm test                 # 104 server unit + LSP integration tests
 npm run test:vscode      # 10 VS Code integration tests (needs local VS Code)
 npm run build
 npm run package          # produces easylog-0.1.0.vsix
 ```
 
-Four fallback-worker tests download nothing: they run when the fallback cache is already populated (for example `EASYLOG_RUNTIME_DIR=/path/to/easylog-runtimes npm test`); otherwise they are skipped. `npm run test:vscode` runs the VS Code integration suite.
+Package runtime integration tests download nothing: they run when the runtime cache is already populated (for example `EASYLOG_RUNTIME_DIR=/path/to/easylog-runtimes npm test`); otherwise they are skipped cleanly. `npm run test:vscode` runs the VS Code integration suite.
 
 For the Zed WASM bundle, run `npm run build` then `cargo build --release --target wasm32-wasip2` and copy `target/wasm32-wasip2/release/easylog.wasm` to `extension.wasm`. `examples/` contains small demo files (`demo.ts`, `demo.js`, `demo.lua`, `demo.c`, `demo.cpp`, `imports.ts` + `math.ts`).
 
@@ -341,8 +346,8 @@ Before the first release, run the full test suite and builds, then keep the vers
 ## Security and limitations
 
 - EasyLog executes your open file locally with your user permissions — open only trusted code. It is disabled in VS Code Restricted Mode. EasyLog itself sends no telemetry and requires no account.
-- Requires Node.js (bundled with VS Code, or Zed's runtime). Python 3, Lua 5.2+, and Clang/GCC are preferred when installed; without them the matching WebAssembly fallback is downloaded once into `~/.easylog/runtimes/` (network access required for that first run). JSX requires `react` in the project.
-- C/C++ scratchpads compile and run a single source file with the system standard library headers available on your machine; the Clang WASM fallback uses its bundled sysroot. Project build systems and extra link flags are not supported yet.
+- Requires Node.js (bundled with VS Code, or Zed's runtime). Python, Lua, and C/C++ run from pinned npm/WebAssembly packages downloaded once into `~/.easylog/runtimes/` (network access required for that first run). JSX requires `react` in the project.
+- C/C++ scratchpads compile and run a single source file with the bundled Clang WASM sysroot; project build systems, extra link flags, and system C/C++ libraries are not supported yet. Python runs under Pyodide (standard library only, no threads/subprocesses); local modules are mounted from the document folder and workspace.
 - Experimental project; official support targets Zed 1.33+ and VS Code 1.90+ on macOS, Windows, and Linux. Syntax coverage beyond Babel/TypeScript, standard Python, Lua 5.4, and C17/C++17 is intentionally minimal.
 
 ## FAQ
@@ -359,8 +364,8 @@ Intentionally: value output is shown inline and in the hover dialog, and publish
 **How is this different from Quokka?**
 EasyLog is an independent, unofficial project: free and MIT-licensed with no paid tier, open source, supports both Zed and VS Code, runs JavaScript/TypeScript, Python, Lua, and C/C++, and is built around dependency-inverted language adapters.
 
-**My language runtime is not installed — what happens?**
-Missing Python 3, Lua 5.2+, or a C/C++ compiler triggers EasyLog's pinned WebAssembly fallback on first use (logged in the **EasyLog** output channel). Fallback runtimes live in `~/.easylog/runtimes/` and work offline after the first download. To force a specific runtime, set `EASYLOG_PYTHON`, `EASYLOG_LUA`, `EASYLOG_CC`, or `EASYLOG_CXX`; a broken override is reported as an error instead of falling back. See [docs/EDITOR-NOTES.md](docs/EDITOR-NOTES.md#configuration).
+**I don't have Python, Lua, or a C/C++ compiler installed — does EasyLog work?**
+Yes. EasyLog is package-only for those languages: the first run downloads the pinned Pyodide, wasmoon, or Clang WASM runtime into `~/.easylog/runtimes/` (logged in the **EasyLog** output channel) and later runs work offline from that cache. System interpreters, compilers, and `EASYLOG_PYTHON` / `EASYLOG_LUA` / `EASYLOG_CC` / `EASYLOG_CXX` overrides are not used. See [docs/EDITOR-NOTES.md](docs/EDITOR-NOTES.md#configuration).
 
 **Can I use EasyLog in a project with path aliases and `node_modules`?**
 Yes. Open the file inside the project; relative imports, `tsconfig.json`/`jsconfig.json` `paths`/`baseUrl`/`extends`, and `node_modules` packages resolve from the file's location.

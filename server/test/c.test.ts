@@ -5,18 +5,17 @@ import os from "node:os";
 import path from "node:path";
 import type { TestContext } from "node:test";
 
-import { resolveCCompiler } from "../src/c-transport";
 import {
   LspClient,
   findDiagnostic,
   makeProject,
   requireDiagnostic,
+  runtimeCached,
   sleep,
 } from "./helpers";
 import type { LspDiagnostic } from "./helpers";
 
-const hasCCompiler = resolveCCompiler("c").ok;
-const hasCppCompiler = resolveCCompiler("cpp").ok;
+const canRunC = runtimeCached("clang");
 
 interface WithCClientOptions {
   files?: Record<string, string>;
@@ -51,7 +50,13 @@ function preview(diag: LspDiagnostic): string {
   return String(diag.message).split("\n")[0];
 }
 
-test("runs C with value probes and console output on their source lines", { skip: !hasCCompiler }, async (t) => {
+function missingPath(t: TestContext, prefix: string, name: string): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return path.join(dir, name);
+}
+
+test("runs C with value probes and console output on their source lines", { skip: !canRunC }, async (t) => {
   const { client, project } = await withClient(t, {
     initializationOptions: { debounceMs: 30 },
   });
@@ -73,7 +78,7 @@ test("runs C with value probes and console output on their source lines", { skip
   const snapshot = await client.waitForDiagnostics(
     uri,
     (diags) => diags.some((diag) => preview(diag) === "x = 6") && diags.some((diag) => preview(diag) === "x=5 name=Ada"),
-    { timeoutMs: 15_000 },
+    { timeoutMs: 20_000 },
   );
 
   assert.equal(preview(requireDiagnostic(snapshot, 2)), "x = 5");
@@ -85,8 +90,9 @@ test("runs C with value probes and console output on their source lines", { skip
   assert.equal(snapshot.diagnostics.some((diag) => diag.severity === 1), false);
 });
 
-test("defaults to console-only C output and opts into probes at runtime", { skip: !hasCCompiler }, async (t) => {
+test("defaults to console-only C output, opts into probes, and ignores legacy EASYLOG_CC", { skip: !canRunC }, async (t) => {
   const { client, project } = await withClient(t, {
+    env: { EASYLOG_CC: missingPath(t, "easylog-missing-cc-", "missing-easylog-cc") },
     useServerDefaults: true,
     initializationOptions: { easylog: { showValues: false, debounceMs: 25 } },
   });
@@ -103,7 +109,7 @@ test("defaults to console-only C output and opts into probes at runtime", { skip
   const uri = client.didOpen(file, source);
 
   const hidden = await client.waitForDiagnostics(uri, (diags) => diags.length === 1, {
-    timeoutMs: 15_000,
+    timeoutMs: 20_000,
   });
   assert.equal(preview(hidden.diagnostics[0]), "visible 7");
   assert.equal(findDiagnostic(hidden, 2), undefined, "no probe for the declaration by default");
@@ -112,7 +118,7 @@ test("defaults to console-only C output and opts into probes at runtime", { skip
   const shown = await client.waitForDiagnostics(
     uri,
     (diags) => diags.length === 2 && diags.some((diag) => preview(diag) === "secret = 7"),
-    { afterSeq: hidden.seq, timeoutMs: 15_000 },
+    { afterSeq: hidden.seq, timeoutMs: 20_000 },
   );
   assert.equal(preview(requireDiagnostic(shown, 2)), "secret = 7");
   assert.equal(preview(requireDiagnostic(shown, 3)), "visible 7");
@@ -121,12 +127,12 @@ test("defaults to console-only C output and opts into probes at runtime", { skip
   const hiddenAgain = await client.waitForDiagnostics(
     uri,
     (diags) => diags.length === 1 && preview(diags[0]) === "visible 7",
-    { afterSeq: shown.seq, timeoutMs: 15_000 },
+    { afterSeq: shown.seq, timeoutMs: 20_000 },
   );
   assert.equal(findDiagnostic(hiddenAgain, 2), undefined);
 });
 
-test("reports C compile errors at the original source line", { skip: !hasCCompiler }, async (t) => {
+test("reports C compile errors at the original source line", { skip: !canRunC }, async (t) => {
   const { client, project } = await withClient(t, {
     initializationOptions: { debounceMs: 30 },
   });
@@ -145,7 +151,7 @@ test("reports C compile errors at the original source line", { skip: !hasCCompil
   const snapshot = await client.waitForDiagnostics(
     uri,
     (diags) => diags.some((diag) => diag.severity === 1),
-    { timeoutMs: 15_000 },
+    { timeoutMs: 20_000 },
   );
   const error = snapshot.diagnostics.find((diag) => diag.severity === 1);
   assert.ok(error, "compile error diagnostic is present");
@@ -155,7 +161,7 @@ test("reports C compile errors at the original source line", { skip: !hasCCompil
   assert.equal(findDiagnostic(snapshot, 3), undefined, "no code runs when compilation fails");
 });
 
-test("reports C runtime failures at the last executed line", { skip: !hasCCompiler }, async (t) => {
+test("reports C runtime failures at the last executed line", { skip: !canRunC }, async (t) => {
   const { client, project } = await withClient(t, {
     initializationOptions: { debounceMs: 30 },
   });
@@ -174,7 +180,7 @@ test("reports C runtime failures at the last executed line", { skip: !hasCCompil
   const snapshot = await client.waitForDiagnostics(
     uri,
     (diags) => diags.some((diag) => diag.severity === 1 && /finished with exit code 2/.test(diag.message)),
-    { timeoutMs: 15_000 },
+    { timeoutMs: 20_000 },
   );
   const errors = snapshot.diagnostics.filter((diag) => diag.severity === 1);
   assert.equal(errors.length, 1, "stderr and exit status on the same line merge into one diagnostic");
@@ -184,9 +190,9 @@ test("reports C runtime failures at the last executed line", { skip: !hasCCompil
   assert.equal(preview(requireDiagnostic(snapshot, 2)), "before");
 });
 
-test("stops a blocking C program after timeoutMs and recovers on edit", { skip: !hasCCompiler }, async (t) => {
+test("stops a blocking C program after syncTimeoutMs and recovers on edit", { skip: !canRunC }, async (t) => {
   const { client, project } = await withClient(t, {
-    initializationOptions: { debounceMs: 30, timeoutMs: 400, syncTimeoutMs: 3000 },
+    initializationOptions: { debounceMs: 30, timeoutMs: 2000, syncTimeoutMs: 350 },
   });
   const file = path.join(project, "loop.c");
   const source = [
@@ -204,15 +210,15 @@ test("stops a blocking C program after timeoutMs and recovers on edit", { skip: 
     uri,
     (diags) =>
       diags.some(
-        (diag) => diag.severity === 1 && diag.message.includes("Execution timed out after 400ms"),
+        (diag) => diag.severity === 1 && diag.message.includes("Execution timed out after 350ms"),
       ),
-    { timeoutMs: 15_000 },
+    { timeoutMs: 20_000 },
   );
   const error = timedOut.diagnostics.find((diag) => diag.severity === 1);
   assert.ok(error, "timeout diagnostic is present");
   assert.equal(error.range.start.line, 0);
-  assert.match(preview(error), /Execution timed out after 400ms/);
-  assert.equal(preview(requireDiagnostic(timedOut, 2)), "started");
+  assert.match(preview(error), /Execution timed out after 350ms/);
+  assert.equal(findDiagnostic(timedOut, 2), undefined, "output buffered by the WASM runtime is discarded");
 
   client.didChange(
     uri,
@@ -222,36 +228,15 @@ test("stops a blocking C program after timeoutMs and recovers on edit", { skip: 
   const recovered = await client.waitForDiagnostics(
     uri,
     (diags) => diags.length === 1 && diags[0].severity === 4 && preview(diags[0]) === "after 42",
-    { minVersion: 2, afterSeq: timedOut.seq, timeoutMs: 15_000 },
+    { minVersion: 2, afterSeq: timedOut.seq, timeoutMs: 20_000 },
   );
   assert.equal(recovered.version, 2);
   await sleep(100);
 });
 
-test("fails loudly when EASYLOG_CC points at a missing compiler instead of falling back", { skip: !hasCCompiler }, async (t) => {
-  const missingDir = fs.mkdtempSync(path.join(os.tmpdir(), "easylog-missing-cc-"));
-  t.after(() => fs.rmSync(missingDir, { recursive: true, force: true }));
+test("runs C++ with value probes, console output, and ignores legacy EASYLOG_CXX", { skip: !canRunC }, async (t) => {
   const { client, project } = await withClient(t, {
-    env: { EASYLOG_CC: path.join(missingDir, "missing-easylog-cc") },
-    initializationOptions: { debounceMs: 20 },
-  });
-  const file = path.join(project, "missing.c");
-  const uri = client.didOpen(file, ['#include <stdio.h>', "int main(void) {", '  printf("hi\\n");', "  return 0;", "}", ""].join("\n"));
-
-  const snapshot = await client.waitForDiagnostics(
-    uri,
-    (diags) => diags.some((diag) => diag.severity === 1),
-    { timeoutMs: 8000 },
-  );
-  const error = snapshot.diagnostics.find((diag) => diag.severity === 1);
-  assert.ok(error, "compiler error diagnostic is present");
-  assert.equal(preview(error), "EasyLog runner stopped unexpectedly");
-  assert.match(error.message, /EASYLOG_CC/);
-  assert.match(error.message, /not an executable file/);
-});
-
-test("runs C++ with value probes and console output", { skip: !hasCppCompiler }, async (t) => {
-  const { client, project } = await withClient(t, {
+    env: { EASYLOG_CXX: missingPath(t, "easylog-missing-cxx-", "missing-easylog-cxx") },
     initializationOptions: { debounceMs: 30, timeoutMs: 8000 },
   });
   const file = path.join(project, "demo.cpp");
@@ -273,7 +258,7 @@ test("runs C++ with value probes and console output", { skip: !hasCppCompiler },
   const snapshot = await client.waitForDiagnostics(
     uri,
     (diags) => diags.some((diag) => preview(diag) === "hello Ada 7") && diags.some((diag) => preview(diag) === "x = 14"),
-    { timeoutMs: 20_000 },
+    { timeoutMs: 30_000 },
   );
 
   assert.equal(preview(requireDiagnostic(snapshot, 3)), "x = 7");
@@ -282,25 +267,4 @@ test("runs C++ with value probes and console output", { skip: !hasCppCompiler },
   assert.equal(preview(requireDiagnostic(snapshot, 6)), "hello Ada 7");
   assert.equal(preview(requireDiagnostic(snapshot, 7)), "x = 14");
   assert.equal(snapshot.diagnostics.some((diag) => diag.severity === 1), false);
-});
-
-test("fails loudly when EASYLOG_CXX points at a missing compiler", { skip: !hasCppCompiler }, async (t) => {
-  const missingDir = fs.mkdtempSync(path.join(os.tmpdir(), "easylog-missing-cxx-"));
-  t.after(() => fs.rmSync(missingDir, { recursive: true, force: true }));
-  const { client, project } = await withClient(t, {
-    env: { EASYLOG_CXX: path.join(missingDir, "missing-easylog-cxx") },
-    initializationOptions: { debounceMs: 20 },
-  });
-  const file = path.join(project, "missing.cpp");
-  const uri = client.didOpen(file, ['#include <iostream>', "int main() {", '  std::cout << "hi\\n";', "  return 0;", "}", ""].join("\n"));
-
-  const snapshot = await client.waitForDiagnostics(
-    uri,
-    (diags) => diags.some((diag) => diag.severity === 1),
-    { timeoutMs: 8000 },
-  );
-  const error = snapshot.diagnostics.find((diag) => diag.severity === 1);
-  assert.ok(error, "compiler error diagnostic is present");
-  assert.match(error.message, /EASYLOG_CXX/);
-  assert.match(error.message, /not an executable file/);
 });

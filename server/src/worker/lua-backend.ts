@@ -1,7 +1,7 @@
 /**
- * wasmoon fallback for Lua. Each run gets a fresh Lua engine so globals and
+ * wasmoon runtime for Lua. Each run gets a fresh Lua engine so globals and
  * state never leak between edits; the shared Lua prelude captures output and
- * formats value probes identically to the native runner.
+ * formats value probes.
  */
 
 import path from "node:path";

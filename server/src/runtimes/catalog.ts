@@ -1,6 +1,6 @@
 /**
- * Pinned fallback runtimes, downloaded on first use and cached outside the
- * editor extension. Each language has at most one JS package fallback; its
+ * Pinned package runtimes, downloaded on first use and cached outside the
+ * editor extension. Each language has one JS/WASM runtime package; its
  * runtime dependencies are pinned here as well so the cache is reproducible.
  */
 
