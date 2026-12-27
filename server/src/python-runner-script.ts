@@ -29,6 +29,7 @@ PROTO_IN = sys.stdin
 PROTO_OUT = sys.stdout
 PROTO_ERR = sys.stderr
 SEND_LOCK = threading.Lock()
+_SEND = None
 
 DEFAULT_ASYNC_TIMEOUT_MS = 5000
 MAX_EVENTS_PER_LINE = 40
@@ -51,12 +52,18 @@ _active = None
 
 def _send(message):
     try:
-        line = json.dumps(message, ensure_ascii=False) + "\\n"
+        line = json.dumps(message, ensure_ascii=False)
     except Exception:
+        return
+    if _SEND is not None:
+        try:
+            _SEND(line)
+        except Exception:
+            pass
         return
     with SEND_LOCK:
         try:
-            PROTO_OUT.write(line)
+            PROTO_OUT.write(line + "\\n")
             PROTO_OUT.flush()
         except Exception:
             pass
@@ -838,6 +845,52 @@ def _handle_active_message(run, message):
         _pending_runs.append(message)
 
 
+def _queue_timeout_error(run):
+    duration = _format_duration(run["async_timeout_ms"])
+    _queue_event(
+        run,
+        {
+            "kind": "error",
+            "line": 0,
+            "column": 0,
+            "endLine": 0,
+            "endColumn": 1,
+            "preview": f"Execution timed out after {duration} — top-level code did not finish",
+            "text": (
+                f"EasyLog stopped this run after {duration} because top-level code "
+                "(including any top-level await) did not finish. Pending tasks were "
+                'cancelled. Raise the limit with the "timeoutMs" setting if your code needs longer.'
+            ),
+        },
+    )
+
+
+def _queue_background_wait_notice(run):
+    duration = _format_duration(run["async_timeout_ms"])
+    _queue_event(
+        run,
+        {
+            "kind": "info",
+            "line": 0,
+            "column": 0,
+            "preview": f"EasyLog stopped waiting after {duration} — background tasks were still running",
+            "text": (
+                f"EasyLog stopped waiting after {duration}. Background tasks started by "
+                "this file were cancelled."
+            ),
+        },
+    )
+
+
+def _task_exception(task):
+    if task.cancelled():
+        return None
+    try:
+        return task.exception()
+    except BaseException:
+        return None
+
+
 def _pump_until(run, loop, future, deadline):
     """Drive the loop until future finishes, answering protocol heartbeats."""
     while not future.done():
@@ -885,23 +938,7 @@ def _run_coroutine_main(run, coro):
     try:
         status = _pump_until(run, loop, main_task, top_deadline)
         if status == "timeout":
-            duration = _format_duration(run["async_timeout_ms"])
-            _queue_event(
-                run,
-                {
-                    "kind": "error",
-                    "line": 0,
-                    "column": 0,
-                    "endLine": 0,
-                    "endColumn": 1,
-                    "preview": f"Execution timed out after {duration} — top-level code did not finish",
-                    "text": (
-                        f"EasyLog stopped this run after {duration} because top-level code "
-                        "(including any top-level await) did not finish. Pending tasks were "
-                        'cancelled. Raise the limit with the "timeoutMs" setting if your code needs longer.'
-                    ),
-                },
-            )
+            _queue_timeout_error(run)
         elif status == "done":
             if not main_task.cancelled():
                 error = main_task.exception()
@@ -922,20 +959,7 @@ def _run_coroutine_main(run, coro):
             waiter = loop.create_task(_gather(pending))
             wait_status = _pump_until(run, loop, waiter, async_deadline)
             if wait_status == "timeout":
-                duration = _format_duration(run["async_timeout_ms"])
-                _queue_event(
-                    run,
-                    {
-                        "kind": "info",
-                        "line": 0,
-                        "column": 0,
-                        "preview": f"EasyLog stopped waiting after {duration} — background tasks were still running",
-                        "text": (
-                            f"EasyLog stopped waiting after {duration}. Background tasks started by "
-                            "this file were cancelled."
-                        ),
-                    },
-                )
+                _queue_background_wait_notice(run)
             for task in pending:
                 if not task.done():
                     task.cancel()
@@ -956,12 +980,9 @@ def _run_coroutine_main(run, coro):
 
         if not run["cancelled"] and status != "timeout":
             for task in background:
-                if task is waiter or task.cancelled() or not task.done():
+                if task is waiter or not task.done():
                     continue
-                try:
-                    error = task.exception()
-                except BaseException:
-                    error = None
+                error = _task_exception(task)
                 if error is not None:
                     _report_exception(run, error)
     finally:
@@ -999,7 +1020,8 @@ def _prepare_sys_path(filename):
         pass
 
 
-def _start_run(message):
+def _begin_run(message):
+    """Create the run state, compile the document and expose its namespace."""
     global _active
     raw_id = message.get("id")
     run_id = raw_id if isinstance(raw_id, int) and not isinstance(raw_id, bool) else 0
@@ -1057,11 +1079,11 @@ def _start_run(message):
     except SyntaxError as error:
         _report_syntax_error(run, error)
         _finish_run(run)
-        return
+        return run, None
     except BaseException as error:
         _report_exception(run, error)
         _finish_run(run)
-        return
+        return run, None
 
     namespace = {
         "__name__": "__main__",
@@ -1076,6 +1098,16 @@ def _start_run(message):
     }
     run["namespace"] = namespace
     sys.argv = [filename]
+    return run, code_object
+
+
+def _start_run(message):
+    run, code_object = _begin_run(message)
+    if code_object is None:
+        if run["shutdown"]:
+            raise SystemExit(0)
+        return
+    namespace = run["namespace"]
     try:
         result = eval(code_object, namespace, namespace)
     except SystemExit as error:
@@ -1105,6 +1137,114 @@ def _start_run(message):
 
     if run["shutdown"]:
         raise SystemExit(0)
+
+
+async def _wasm_run_coroutine_main(run, coro):
+    """Await a top-level-await coroutine inside Pyodide's running event loop."""
+    loop = asyncio.get_running_loop()
+    created = []
+    _install_task_factory(loop, created)
+    timeout_s = max(0.05, run["async_timeout_ms"] / 1000.0)
+    main_task = loop.create_task(coro)
+    waiter = None
+    try:
+        done, _ = await asyncio.wait({main_task}, timeout=timeout_s)
+        status = "done" if main_task in done else "timeout"
+        if status == "timeout":
+            main_task.cancel()
+            try:
+                await main_task
+            except BaseException:
+                pass
+            _queue_timeout_error(run)
+        elif not main_task.cancelled():
+            error = _task_exception(main_task)
+            if error is not None:
+                _report_exception(run, error)
+
+        _notify_top_level(run)
+
+        background = [task for task in created if task is not main_task]
+        pending_tasks = [task for task in background if not task.done()]
+        wait_status = None
+        if pending_tasks and status != "timeout":
+            waiter = asyncio.ensure_future(asyncio.gather(*pending_tasks, return_exceptions=True))
+            waited, _ = await asyncio.wait({waiter}, timeout=timeout_s)
+            wait_status = "done" if waiter in waited else "timeout"
+            if wait_status == "timeout":
+                _queue_background_wait_notice(run)
+            for task in pending_tasks:
+                if not task.done():
+                    task.cancel()
+            if not waiter.done():
+                waiter.cancel()
+            if wait_status != "done":
+                try:
+                    await asyncio.gather(waiter, *pending_tasks, return_exceptions=True)
+                except BaseException:
+                    pass
+
+        if status != "timeout":
+            for task in background:
+                if task is waiter or not task.done():
+                    continue
+                error = _task_exception(task)
+                if error is not None:
+                    _report_exception(run, error)
+    finally:
+        if waiter is not None and not waiter.done():
+            waiter.cancel()
+        leftover = [task for task in created if not task.done()]
+        for task in leftover:
+            task.cancel()
+        if leftover:
+            try:
+                await asyncio.gather(*leftover, return_exceptions=True)
+            except BaseException:
+                pass
+        try:
+            loop.set_task_factory(None)
+        except BaseException:
+            pass
+
+
+async def _wasm_start_run(message):
+    run, code_object = _begin_run(message)
+    if code_object is None:
+        return
+    namespace = run["namespace"]
+    try:
+        result = eval(code_object, namespace, namespace)
+    except SystemExit as error:
+        _report_exception(run, error)
+        _finish_run(run)
+        return
+    except KeyboardInterrupt:
+        _finish_run(run)
+        return
+    except BaseException as error:
+        _report_exception(run, error)
+        _finish_run(run)
+        return
+
+    if asyncio.iscoroutine(result):
+        try:
+            await _wasm_run_coroutine_main(run, result)
+        finally:
+            try:
+                result.close()
+            except BaseException:
+                pass
+            _finish_run(run)
+    else:
+        _finish_run(run)
+
+
+async def _wasm_handle(message_json):
+    """Handle one protocol message inside Pyodide; pings are answered by the worker."""
+    message = json.loads(message_json)
+    if message.get("type") == "run":
+        await _wasm_start_run(message)
 
 
 def _handle_idle_message(message):
@@ -1163,6 +1303,19 @@ def _main():
         while _pending_runs:
             pending = _pending_runs.pop(0)
             _handle_idle_message(pending)
+
+
+def _wasm_install(send):
+    """Install the embedded runner inside Pyodide (no threads or stdin)."""
+    global _SEND
+    _SEND = send
+    _prepare_sys_path(os.path.join(RUN_CWD, "__easylog_scratch__.py"))
+    builtins.print = _easylog_print
+    builtins.input = _easylog_input
+    builtins.__easylog_value__ = _easylog_value
+    sys.stdout = _CaptureStream("stdout")
+    sys.stderr = _CaptureStream("stderr")
+    sys.argv = [os.path.join(RUN_CWD, "__easylog_scratch__.py")]
 
 
 _ORIGINAL_PRINT = builtins.print

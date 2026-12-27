@@ -1,6 +1,6 @@
-export type DialogLanguage = "text" | "json" | "js" | "python";
+export type DialogLanguage = "text" | "json" | "js" | "python" | "lua" | "c" | "cpp";
 
-const CODE_LANGUAGES = new Set<DialogLanguage>(["text", "json", "js", "python"]);
+const CODE_LANGUAGES = new Set<DialogLanguage>(["text", "json", "js", "python", "lua", "c", "cpp"]);
 
 // When events with different fence languages share a line, the richest
 // language wins so the dialog still syntax-highlights meaningfully.
@@ -8,7 +8,10 @@ const LANGUAGE_PRIORITY: Record<DialogLanguage, number> = {
   text: 0,
   json: 1,
   python: 2,
-  js: 3,
+  lua: 3,
+  c: 4,
+  cpp: 5,
+  js: 6,
 };
 
 export interface DiagnosticMarkup {

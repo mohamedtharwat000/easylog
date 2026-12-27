@@ -1,6 +1,12 @@
 import { RunnerClient } from "../runner-client";
 import type { RunnerDocument, RunnerHost } from "../runner-client";
-import { PythonProcessTransport } from "../runner-transport";
+import type { RunnerTransport } from "../runner-transport";
+import {
+  PythonProcessTransport,
+  StartFailureTransport,
+  WorkerTransport,
+  resolvePythonInterpreter,
+} from "../runner-transport";
 import { PYTHON_RUNNER_SCRIPT } from "../python-runner-script";
 import type { LanguageAdapter, LanguageDocumentInfo, LanguageRunRequest } from "./types";
 
@@ -9,7 +15,19 @@ function normalizedPath(filename: string): string {
   return filename.replace(/\\/g, "/").toLowerCase();
 }
 
-/** Python runtime family backed by a persistent python3 process. */
+/**
+ * Pick the Python runtime: the system `python3` when available, otherwise the
+ * Pyodide fallback in the worker process. An explicit EASYLOG_PYTHON override
+ * that is broken must fail loudly instead of silently using another runtime.
+ */
+function createPythonTransport(): RunnerTransport {
+  const resolution = resolvePythonInterpreter();
+  if (resolution.ok) return new PythonProcessTransport(PYTHON_RUNNER_SCRIPT);
+  if (resolution.configured) return new StartFailureTransport(resolution.error);
+  return new WorkerTransport("pyodide");
+}
+
+/** Python runtime family backed by python3, or Pyodide when Python is missing. */
 export class PythonLanguageAdapter implements LanguageAdapter {
   readonly id = "python";
   readonly displayName = "Python";
@@ -27,7 +45,7 @@ export class PythonLanguageAdapter implements LanguageAdapter {
   }
 
   createRunner(host: RunnerHost, doc: RunnerDocument): RunnerClient {
-    return new RunnerClient(host, doc, () => new PythonProcessTransport(PYTHON_RUNNER_SCRIPT));
+    return new RunnerClient(host, doc, createPythonTransport);
   }
 
   createRunMessage(request: LanguageRunRequest): Record<string, unknown> {

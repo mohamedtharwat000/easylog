@@ -101,6 +101,18 @@ export function languageIdFor(filePath: string): string {
     case ".py":
     case ".pyw":
       return "python";
+    case ".lua":
+      return "lua";
+    case ".c":
+    case ".h":
+      return "c";
+    case ".cpp":
+    case ".cc":
+    case ".cxx":
+    case ".hpp":
+    case ".hh":
+    case ".hxx":
+      return "cpp";
     default:
       return "javascript";
   }

@@ -10,8 +10,10 @@ use zed_extension_api::{self as zed, serde_json, LanguageServerId, Result};
 /// extension works from Zed's per-extension work directory.
 const SERVER_BUNDLE: &[u8] = include_bytes!("../server/dist/easylog-server.cjs");
 const RUNNER_BUNDLE: &[u8] = include_bytes!("../server/dist/easylog-runner.cjs");
+const WORKER_BUNDLE: &[u8] = include_bytes!("../server/dist/easylog-worker.cjs");
 const SERVER_FILE_NAME: &str = "easylog-server.cjs";
 const RUNNER_FILE_NAME: &str = "easylog-runner.cjs";
+const WORKER_FILE_NAME: &str = "easylog-worker.cjs";
 
 struct EasyLogExtension {
     cached_node_path: Option<String>,
@@ -51,9 +53,11 @@ impl EasyLogExtension {
             .map_err(|err| format!("failed to resolve extension work directory: {err}"))?;
 
         let runner_path = work_dir.join(RUNNER_FILE_NAME);
+        let worker_path = work_dir.join(WORKER_FILE_NAME);
         let server_path = work_dir.join(SERVER_FILE_NAME);
 
         write_if_changed(&runner_path, RUNNER_BUNDLE)?;
+        write_if_changed(&worker_path, WORKER_BUNDLE)?;
         write_if_changed(&server_path, SERVER_BUNDLE)?;
 
         let server_path = server_path.to_string_lossy().into_owned();

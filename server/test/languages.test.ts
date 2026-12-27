@@ -26,8 +26,7 @@ import {
   supportedLanguageIds,
 } from "../../shared/languages";
 import { mergeLanguage } from "../../shared/dialog";
-import { JavaScriptLanguageAdapter } from "../src/languages/javascript";
-import { PythonLanguageAdapter } from "../src/languages/python";
+import { CLanguageAdapter, JavaScriptLanguageAdapter, LuaLanguageAdapter, PythonLanguageAdapter } from "../src/languages";
 import { LanguageRegistry, createDefaultLanguageRegistry } from "../src/languages";
 import type { LanguageAdapter, LanguageRunRequest } from "../src/languages/types";
 import { RunnerClient } from "../src/runner-client";
@@ -154,7 +153,7 @@ function diagnosticTexts(notifications: Array<{ method: string; params: any }>):
 
 test("shared language catalog drives document paths and editor language lists", () => {
   const ids = supportedLanguageIds();
-  for (const id of ["javascript", "javascriptreact", "typescript", "typescriptreact", "python"]) {
+  for (const id of ["javascript", "javascriptreact", "typescript", "typescriptreact", "python", "lua", "c", "cpp"]) {
     assert.ok(ids.includes(id), `catalog includes ${id}`);
   }
   assert.equal(isSupportedLanguageId("python"), true);
@@ -170,7 +169,18 @@ test("shared language catalog drives document paths and editor language lists", 
   assert.equal(languageExtension("typescriptreact"), ".tsx");
   assert.equal(resolveDocumentPath("untitled:scratch", "python", "/work").endsWith(".py"), true);
 
-  assert.equal(supportedLanguageDisplayList(), "JavaScript, TypeScript, or Python");
+  assert.equal(descriptorForLanguageId("lua")?.id, "lua");
+  assert.equal(descriptorForFilename("tools/run.lua")?.id, "lua");
+  assert.equal(descriptorForFilename("src/main.c")?.id, "c");
+  assert.equal(descriptorForFilename("src/main.cpp")?.id, "cpp");
+  assert.equal(descriptorForFilename("src/main.hpp")?.id, "cpp");
+  assert.equal(descriptorForFilename("src/helper.h")?.id, "c");
+
+  assert.equal(languageExtension("lua"), ".lua");
+  assert.equal(languageExtension("c"), ".c");
+  assert.equal(languageExtension("cpp"), ".cpp");
+
+  assert.equal(supportedLanguageDisplayList(), "JavaScript, TypeScript, Python, Lua, C, or C++");
 });
 
 test("dialog fence languages prefer richer languages when lines merge", () => {
@@ -210,14 +220,20 @@ test("LanguageRegistry resolves by language id first, extension second, and reje
   assert.throws(() => new LanguageRegistry([byId, duplicate]), /Duplicate language id/);
 });
 
-test("default registry injects JavaScript and Python adapters", () => {
+test("default registry injects every built-in language adapter", () => {
   const registry = createDefaultLanguageRegistry();
   assert.deepEqual(
     registry.all().map((adapter) => adapter.id),
-    ["javascript", "python"],
+    ["javascript", "python", "lua", "c", "cpp"],
   );
   assert.ok(registry.forLanguageId("python") instanceof PythonLanguageAdapter);
   assert.ok(registry.forLanguageId("typescript") instanceof JavaScriptLanguageAdapter);
+  assert.ok(registry.forLanguageId("lua") instanceof LuaLanguageAdapter);
+  assert.ok(registry.forLanguageId("c") instanceof CLanguageAdapter);
+  assert.ok(registry.forLanguageId("cpp") instanceof CLanguageAdapter);
+  assert.equal(registry.forDocument("plaintext", "/p/main.c")?.id, "c");
+  assert.equal(registry.forDocument("plaintext", "/p/main.cpp")?.id, "cpp");
+  assert.equal(registry.forDocument("plaintext", "/p/data.lua")?.id, "lua");
   assert.ok(registry.forLanguageId("pythonreact") === null);
 });
 

@@ -2,8 +2,8 @@
  * Language catalog shared by the editor adapters and the language server.
  *
  * Each entry describes one runtime family (for example the Node VM family
- * covering JavaScript and TypeScript, or the Python family). The server pairs
- * these descriptors with concrete language providers at its composition root.
+ * covering JavaScript and TypeScript, the Python family, or C). The server
+ * pairs these descriptors with concrete adapters at its composition root.
  */
 export interface LanguageDescriptor {
   /** Runtime family id, used by the server registry. */
@@ -39,9 +39,36 @@ const PYTHON_LANGUAGE: LanguageDescriptor = Object.freeze({
   languageNames: Object.freeze(["Python"]),
 });
 
+const LUA_LANGUAGE: LanguageDescriptor = Object.freeze({
+  id: "lua",
+  displayName: "Lua",
+  languageIds: Object.freeze({ lua: ".lua" }),
+  extensions: Object.freeze([".lua"]),
+  languageNames: Object.freeze(["Lua"]),
+});
+
+const C_LANGUAGE: LanguageDescriptor = Object.freeze({
+  id: "c",
+  displayName: "C",
+  languageIds: Object.freeze({ c: ".c" }),
+  extensions: Object.freeze([".c", ".h"]),
+  languageNames: Object.freeze(["C"]),
+});
+
+const CPP_LANGUAGE: LanguageDescriptor = Object.freeze({
+  id: "cpp",
+  displayName: "C++",
+  languageIds: Object.freeze({ cpp: ".cpp" }),
+  extensions: Object.freeze([".cpp", ".cc", ".cxx", ".c++", ".hpp", ".hh", ".hxx", ".h++", ".ipp", ".tpp"]),
+  languageNames: Object.freeze(["C++"]),
+});
+
 export const LANGUAGE_CATALOG: readonly LanguageDescriptor[] = Object.freeze([
   JAVASCRIPT_LANGUAGE,
   PYTHON_LANGUAGE,
+  LUA_LANGUAGE,
+  C_LANGUAGE,
+  CPP_LANGUAGE,
 ]);
 
 function matchesExtension(filename: string, extensions: readonly string[]): boolean {
@@ -100,7 +127,7 @@ export function supportedLanguageDisplayNames(): string[] {
   return names;
 }
 
-/** "JavaScript, TypeScript, or Python" */
+/** "JavaScript, TypeScript, Python, Lua, C, or C++" */
 export function supportedLanguageDisplayList(): string {
   const names = supportedLanguageDisplayNames();
   if (names.length <= 1) return names.join("");

@@ -3,7 +3,7 @@ name = "EasyLog"
 version = "0.1.0"
 schema_version = 1
 authors = ["Mohamed Tharwat"]
-description = "Live JavaScript, TypeScript, and Python scratchpad: runs your file as you type and shows console output inline."
+description = "Live JavaScript, TypeScript, Python, Lua, and C/C++ scratchpad: runs your file as you type and shows console output and values inline."
 repository = "https://github.com/mohamedtharwat000/easylog"
 
 [lib]
@@ -12,10 +12,13 @@ version = "0.7.0"
 
 [language_servers.easylog]
 name = "EasyLog"
-languages = ["JavaScript", "TypeScript", "TSX", "Python"]
+languages = ["JavaScript", "TypeScript", "TSX", "Python", "Lua", "C", "C++"]
 
 [language_servers.easylog.language_ids]
 "JavaScript" = "javascript"
 "TypeScript" = "typescript"
 "TSX" = "typescriptreact"
 "Python" = "python"
+"Lua" = "lua"
+"C" = "c"
+"C++" = "cpp"

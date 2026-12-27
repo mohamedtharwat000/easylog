@@ -2,22 +2,46 @@
 
 [← Back to README](../README.md)
 
-**Audited:** 2026-12-26 (UTC), against the public npm registry and package tarballs.
+**Audited:** 2026-12-26 (UTC), against the public npm registry and package tarballs. **Implemented:** 2026-12-27 (see [Implementation status](#implementation-status-2026-12-27)).
 
 **Environment:** Node.js 24.18.0 on macOS arm64. Java was checked in headless Google Chrome 159.0.8154.113 because its package is browser-only. Sizes are npm `unpackedSize` (not the full installed tree with dependencies); download counts are npm weekly downloads at audit time. Timings are single runs on this machine, not benchmarks.
 
 The question this audit answers: **can EasyLog support more languages by depending on npm packages that ship interpreters or compilers as WebAssembly, so the editor, UI, and runner logic is still written once?**
 
-The answer is **yes, more than expected — including real C, C++, Java, and Rust toolchains in WebAssembly — but not as one uniform drop-in runtime per language.** Each language still needs a small adapter for invocation, error parsing, and (where possible) line-aware output. Compiled languages start console-only.
+The answer is **yes, more than expected — including real C, C++, Java, and Rust toolchains in WebAssembly — but not as one uniform drop-in runtime per language.** Each language still needs a small adapter for invocation, error parsing, and line-aware output.
+
+## Implementation status (2026-12-27)
+
+The audit's first four steps shipped, with one rule applied to every language: **system runtime first, exactly one pinned JS/WASM fallback when the system runtime is missing**. Fallback packages are downloaded on first use, verified with SHA-512 integrity, and cached under `~/.easylog/runtimes/` — never bundled in the extension.
+
+| Language | System runtime (default) | Fallback | Value probes | Status |
+| --- | --- | --- | --- | --- |
+| JavaScript / TypeScript | Node.js VM runner (built in) | none | yes | shipped earlier |
+| Python | system `python3` | `pyodide@314.0.8` | yes | **implemented** |
+| Lua | system `lua` 5.2+ | `wasmoon@1.16.0` | yes | **implemented** |
+| C / C++ | system Clang or GCC | `@live-codes/clang-wasm@0.3.0` | yes (C17/C++17 subset; see README) | **implemented** |
+| Java | none | `@live-codes/java-wasm@0.1.0` (needs Node worker shim) | — | deferred |
+| Rust, Go, Ruby, PHP, SQL | — | — | — | out of scope for now |
+
+What is implemented:
+
+- **Runtime cache** (`server/src/runtimes/`): pinned tarballs and SRI hashes in `catalog.ts`, single-flight download with checksum verification, tar.gz extraction, `runtime.json` completion marker, atomic rename, and `EASYLOG_RUNTIME_DIR` override.
+- **Fallback worker** (`server/src/worker.ts`, `server/src/worker/`): a forked Node child process (not `worker_threads`) that hosts Pyodide, wasmoon, and Clang WASM. It answers `ping` during loading/compiling only, so a blocking WASM loop trips `syncTimeoutMs` and is killed with `SIGKILL` by the parent. The compile phase uses `@live-codes/clang-wasm`'s low-level toolchain so compile time stays separate from `timeoutMs`.
+- **System runtimes**: Python 3 (existing runner), Lua 5.2+ (embedded runner script via `lua`), and C/C++ (compile with Clang/GCC in a temp dir, run the binary once). Native Lua and C/C++ runs are killed at `timeoutMs`; C/C++ compilation has its own fixed 30-second limit. Broken explicit overrides (`EASYLOG_PYTHON`, `EASYLOG_LUA`, `EASYLOG_CC`, `EASYLOG_CXX`) produce an error and never fall back silently.
+- **Value probes in every supported language**: JS/TS (existing), Python (existing AST probes, now also under Pyodide), Lua (`local`/assignment/expression probes rendered with a cycle-safe table printer), and C/C++ (initialized declarations, assignments, and `++`/`--`; arrays, char arrays, pointers, and streamable C++ values).
+- **Line-aware C/C++ output**: the instrumenter adds line markers and probes on the same source line, the prelude ends with `#line 1` so compiler diagnostics keep original line numbers, and the output parser maps plain stdout/stderr and exit status to the last executed statement. Injected instrumentation is stripped from diagnostic code frames.
+- **Java remains deferred:** `@live-codes/java-wasm` still requires browser globals and a Node worker shim; Rust still has the license gap; Go/Ruby/PHP/SQL remain out of scope. Nothing changed in those parts of the audit below.
+
+The rest of this document preserves the original audit. Statements such as "console-only" describe what the packages offered at audit time, not the shipped feature set.
 
 ## Verdict at a glance
 
 | Language | Verdict | Recommended runtime | npm unpacked size | Works in Node today? |
 | --- | --- | --- | --- | --- |
 | JavaScript / TypeScript | Already supported natively | Node.js VM runner | bundled | Yes |
-| Python | **Strong** — Pyodide fallback, keep system Python primary | `pyodide` | 13.2 MB | **Yes, tested** |
-| Lua | **Strong** — smallest new-language win | `wasmoon` (or `fengari` fallback) | 0.4 MB | **Yes, tested** |
-| C / C++ | **Good** — real Clang 22, console-only | `@live-codes/clang-wasm` | 28.6 MB (about 84 MB expanded) | **Yes, tested** |
+| Python | **Strong** → adopted: Pyodide fallback, system Python primary | `pyodide` | 13.2 MB | **Yes, tested** |
+| Lua | **Strong** → adopted: system Lua primary, wasmoon fallback | `wasmoon` | 0.4 MB | **Yes, tested** |
+| C / C++ | **Good** → adopted: system Clang/GCC primary, real Clang 22 fallback | `@live-codes/clang-wasm` | 28.6 MB (about 84 MB expanded) | **Yes, tested** |
 | Java | **Good** — real `javac` + TeaVM, console-only | `@live-codes/java-wasm` | 7.8 MB | Browser tested; **needs a Node worker wrapper** |
 | Rust | **Experimental** — real Miri interpreter, console-only | `@live-codes/rust-wasm` + `@live-codes/wasm-rustc` | 0.15 MB + 59.5 MB unpacked | Browser worker only; **license clarification needed** |
 | Go | **No drop-in package found** | system `go run` only, for now | — | — |
@@ -27,12 +51,12 @@ The answer is **yes, more than expected — including real C, C++, Java, and Rus
 
 ### Recommended rollout order
 
-1. **Foundation:** WASM-worker runner transport, runtime capability flags, and a checksum-verified, shared download cache.
-2. **Python fallback via Pyodide.** Reuses the existing Python instrumentation and validates the worker/cache path without adding a new language to the UI. Keep system Python primary.
-3. **Lua via wasmoon.** Tiny, fast, Node-tested, and exercises a brand-new adapter end to end.
-4. **C / C++ via `@live-codes/clang-wasm`.** First compiled language; real Clang diagnostics, console-only, lazy download.
-5. **Java via `@live-codes/java-wasm`.** Needs a Node worker adapter; console-only, real Java 25 source compiled by `javac` and run through TeaVM's WasmGC subset.
-6. **Rust via Miri.** Only after the browser worker wrapper's license is clarified (its toolchain package is MIT) and it is adapted for Node; large download; pure Rust + `std` only.
+1. **Foundation** — done: fallback worker transport, runtime catalog, and checksum-verified shared cache.
+2. **Python fallback via Pyodide** — done: system Python remains primary; the same runner script runs under Pyodide when `python3` is missing.
+3. **Lua via wasmoon** — done: system `lua` 5.2+ when present, wasmoon otherwise; value probes and line-aware output implemented.
+4. **C / C++ via `@live-codes/clang-wasm`** — done: system Clang/GCC when present, Clang WASM otherwise; compile diagnostics and value probes implemented.
+5. **Java via `@live-codes/java-wasm`** — deferred: needs a Node worker adapter; real Java 25 source compiled by `javac` and run through TeaVM's WasmGC subset.
+6. **Rust via Miri** — deferred: requires license clarification for the wrapper, a Node adaptation, and a large lazy download; pure Rust + `std` only.
 7. **System-runtime adapters** for Go (and optionally Ruby/PHP): detect a native command and run through the existing process path. No bundled runtime.
 8. **Decide separately** whether Ruby's 93 MB WASM build or SQL's statement/result UX is worth it.
 
@@ -97,7 +121,7 @@ Small programs with loops and captured stdout were used. Times are single-run ob
 
 - `wasmoon` is a real Lua 5.4 VM in WASM with a tiny package and a clean API: `new LuaFactory().createEngine()`, `lua.global.set("print", fn)`, `lua.doString(...)`. It initialized in 12 ms in Node.
 - It was last published in 2023, so maintenance is slow, but it is stable, widely used, and small. `fengari` is active and widely downloaded, but is a pure-JS Lua 5.3 VM with a lower-level C-like API and a bigger codebase.
-- **Still language-specific glue:** capturing `print` is easy, but attributing a print to its source line needs a small source rewriter (for example, wrap `print(` calls so they pass `__LINE__`) or Lua debug info. Value probes would need an AST/debug-hook design; start console-only.
+- **Still language-specific glue:** capturing `print` is easy, and the shipped adapter attributes prints to their call site through `debug.getinfo`, rewrites source for `showValues` probes, and formats tables with a cycle-safe printer. (At audit time this was expected to start console-only.)
 - Lua makes a strong first new-language adapter because the runtime is fast and the language surface is small.
 
 ### C / C++ — Clang 22 compiled to WebAssembly
@@ -113,7 +137,7 @@ Small programs with loops and captured stdout were used. Times are single-run ob
 - Supports C (`gnu11`, `gnu17`, `gnu23`), C++ (`gnu++11` through `gnu++23`), Objective-C, and Objective-C++, plus stdin and extra compile flags.
 - **Compile errors are structured:** `errors` is an array of diagnostic lines (`main.c:2:27: error: ...` plus the code frame), and `exitCode` is `null` when the program never ran. These can become real LSP diagnostics, which is valuable for EasyLog.
 - **Costs:** roughly 0.4–2+ seconds per compile-and-run edit, about 84 MB resident, and success warnings are suppressed (`errors` is empty on success by design). Budget a separate compile timeout; do not charge compile time to the 5-second runtime `timeoutMs`.
-- **Console-only:** there are no value probes. Line attribution for `printf`/`std::cout` needs a wrapper or macro header, or a simpler fallback that shows output at the run/first-line level.
+- **Value probes and attribution (implemented):** the shipped adapter prepends a prelude with macros/stream helpers and inserts statement markers plus probe calls on the same source line; `#line 1` keeps diagnostics aligned, and a sentinel parser attributes `printf`/`std::cout` output to the last executed statement. (At audit time the package shipped no probes and output was expected to start console-only.)
 - License: MIT package wrapping LLVM/Clang; third-party notices ship in the package. Preserve them.
 - Alternatives are not close: `tinyc-web` is real TCC but LGPL and no C++; `JSCPP` and `picoc-js` are 2021 learning subsets; the BUSL-licensed TCC binding is not open source.
 
@@ -172,7 +196,7 @@ Also note there is no single cross-language runtime to adopt: each package has i
 - Which files it handles, skip rules, and language IDs
 - How to invoke the runtime in a worker
 - How to capture output, parse errors, and — where possible — attribute output to a source line
-- Whether value probes are supported (initially only JS/TS and Python)
+- Language-specific instrumentation and value-probe formatting (implemented for JS/TS, Python, Lua, and C/C++)
 - Compile-step handling and extra settings if needed
 
 **Compiled-language line attribution is the real glue.** External runtimes return stdout, not line-tagged events. Candidate approaches, to validate per adapter:
@@ -184,11 +208,11 @@ Also note there is no single cross-language runtime to adopt: each package has i
 
 ## Architecture implications
 
-1. **Worker transport.** Run WASM runtimes in a Node `worker_threads` worker holding the same newline-delimited protocol as the existing native runner. `worker.terminate()` gives a uniform watchdog for any blocking runtime. Keep one warm worker per document and respect `maxRunners`.
+1. **Worker transport.** The implementation uses a forked Node child process with IPC rather than `worker_threads`: a synchronous WASM loop cannot be interrupted reliably by `worker.terminate()`, while the parent can always `SIGKILL` a child. The worker answers heartbeats while loading/compiling and falls silent during blocking user code, so the existing `syncTimeoutMs` watchdog applies uniformly. One worker process per document; idle workers exit after 30 seconds; `maxRunners` still applies.
 2. **Capabilities on the adapter.** Add things like `runtime: "native" | "wasm-worker" | "system"`, `valueProbes: boolean`, `compileStep: boolean`, `downloadBytes?: number`. Hide or explain disabled features instead of pretending they work.
 3. **Lazy, shared asset cache.** Do not ship Pyodide, Clang, Java, or Rust toolchains in the VSIX or Zed WASM. Download pinned npm tarballs (or mirrored release assets) on first use into a cache shared by both editors, for example `~/.easylog/runtimes/<name>/<version>/`. Pin versions and verify SHA-256/SRI; use a single-flight lock and atomic rename; re-check before each run.
 4. **Download UX and offline mode.** First use of a language should say what is being downloaded and how large it is (in the EasyLog output channel and, where possible, a notification). If the download fails, keep other languages working and show a clear error. A future setting can disable runtime downloads for offline or locked-down machines.
-5. **New timeouts.** Compilation and asset download must not count against `timeoutMs` or `syncTimeoutMs`. A compile timeout (for example `compileTimeoutMs`) belongs with the compile-capable adapters.
+5. **New timeouts.** Compilation and asset download do not count against `timeoutMs` or `syncTimeoutMs`. The shipped C/C++ transports use a fixed 30-second compile limit (separate from `timeoutMs`), and downloads use a 120-second per-package limit.
 6. **Sandboxing.** WASM isolates memory, but WASI filesystem access is still capability-based. Give each WASM runtime a virtual filesystem containing only what the run needs (the source file and, if supported later, explicitly allowed project files), not the real home directory. Native system runtimes keep the current trust model.
 7. **Zed policy caveat unchanged.** Lazy-downloading runtime assets moves in the direction Zed's registry guidance prefers, but the current extension still embeds its server bundles in WASM via `include_bytes!`. That separate registry issue remains; see [docs/PUBLISHING.md](PUBLISHING.md#step-0--check-zeds-publishing-prerequisites-important).
 

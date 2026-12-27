@@ -30,6 +30,12 @@ async function main(): Promise<void> {
 
   await build({
     ...common,
+    entryPoints: [path.join(serverRoot, "src/worker.ts")],
+    outfile: path.join(serverRoot, "dist/easylog-worker.cjs"),
+  });
+
+  await build({
+    ...common,
     entryPoints: [path.join(repoRoot, "vscode/extension.ts")],
     outfile: path.join(repoRoot, "dist/extension.js"),
     external: ["vscode"],
@@ -48,7 +54,7 @@ async function main(): Promise<void> {
     external: ["vscode"],
   });
 
-  console.log("Built server, runner, VS Code extension, and VS Code test bundles");
+  console.log("Built server, runner, worker, VS Code extension, and VS Code test bundles");
 }
 
 main().catch((error) => {

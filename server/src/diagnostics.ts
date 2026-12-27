@@ -90,12 +90,16 @@ function formatEventDetail(event: DiagnosticEvent): string {
 
 function eventLanguage(event: DiagnosticEvent): DialogLanguage {
   if (event.kind === "log" || event.kind === "value") {
-    if (
-      event.textLanguage === "json" ||
-      event.textLanguage === "js" ||
-      event.textLanguage === "python"
-    ) {
-      return event.textLanguage;
+    switch (event.textLanguage) {
+      case "json":
+      case "js":
+      case "python":
+      case "lua":
+      case "c":
+      case "cpp":
+        return event.textLanguage;
+      default:
+        break;
     }
   }
   return "text";

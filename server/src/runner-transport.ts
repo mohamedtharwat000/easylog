@@ -6,6 +6,7 @@ import type { ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 
 import { debugLog, log } from "./logging";
+import type { WorkerPhase } from "./worker/context";
 
 export interface RunnerTransportHandlers {
   onMessage(message: unknown): void;
@@ -125,7 +126,7 @@ export interface PythonInterpreter {
 
 export type PythonInterpreterResolution =
   | { ok: true; interpreter: PythonInterpreter }
-  | { ok: false; error: string };
+  | { ok: false; error: string; configured: boolean };
 
 function isExecutableFile(candidate: string): boolean {
   try {
@@ -201,12 +202,14 @@ export function resolvePythonInterpreter(
     if (!isExecutableFile(candidate)) {
       return {
         ok: false,
+        configured: true,
         error: `EASYLOG_PYTHON points to "${configured}", which is not an executable file.`,
       };
     }
     if (!isPython3(candidate, [])) {
       return {
         ok: false,
+        configured: true,
         error: `EASYLOG_PYTHON points to "${configured}", which is not a working Python 3 interpreter.`,
       };
     }
@@ -222,10 +225,176 @@ export function resolvePythonInterpreter(
   }
   return {
     ok: false,
+    configured: false,
     error:
       "Python 3 was not found. Install Python 3 and make sure `python3` is on PATH, " +
       "or set EASYLOG_PYTHON to the interpreter path.",
   };
+}
+
+/** Transport whose runtime is unavailable; `start` reports the reason. */
+export class StartFailureTransport implements RunnerTransport {
+  error: Error;
+
+  constructor(error: Error | string) {
+    this.error = error instanceof Error ? error : new Error(error);
+  }
+
+  get pid(): number | undefined {
+    return undefined;
+  }
+
+  start(): void {
+    throw this.error;
+  }
+
+  send(): boolean {
+    return false;
+  }
+
+  kill(): void {}
+
+  isAlive(): boolean {
+    return false;
+  }
+}
+
+/** Where the bundled JS/WASM worker lives (override with EASYLOG_WORKER_ENTRY). */
+export function defaultWorkerPath(): string {
+  const override = String(process.env.EASYLOG_WORKER_ENTRY || "").trim();
+  if (override) return path.resolve(override);
+  const candidates = [
+    path.join(__dirname, "easylog-worker.cjs"),
+    path.join(__dirname, "..", "dist", "easylog-worker.cjs"),
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return path.join(__dirname, "worker.ts");
+}
+
+/**
+ * Transport for the JS/WASM fallback runtimes (Pyodide, wasmoon, Clang WASM).
+ * The bundled worker runs as a forked Node child process so a stuck WASM
+ * program can always be terminated with SIGKILL (worker threads executing a
+ * synchronous WASM loop cannot be interrupted reliably). While the worker
+ * reports `loading` or `compiling`, heartbeats are answered here so downloads
+ * and compilation never count against `syncTimeoutMs`; during `running` the
+ * worker itself must answer, so blocking user code still trips the watchdog.
+ */
+export class WorkerTransport implements RunnerTransport {
+  runtime: string;
+  workerPath: string;
+  child: ChildProcess | null;
+  handlers: RunnerTransportHandlers | null;
+  phase: WorkerPhase;
+  autoPong: boolean;
+
+  constructor(runtime: string, workerPath: string = defaultWorkerPath()) {
+    this.runtime = runtime;
+    this.workerPath = workerPath;
+    this.child = null;
+    this.handlers = null;
+    this.phase = "idle";
+    this.autoPong = false;
+  }
+
+  get pid(): number | undefined {
+    return this.child?.pid;
+  }
+
+  start(handlers: RunnerTransportHandlers, options: RunnerTransportStartOptions): void {
+    this.handlers = handlers;
+    this.phase = "idle";
+    this.autoPong = false;
+    const env: NodeJS.ProcessEnv = { ...process.env };
+    delete env.NODE_OPTIONS;
+    if (process.versions.electron) env.ELECTRON_RUN_AS_NODE = "1";
+    else delete env.ELECTRON_RUN_AS_NODE;
+
+    const child = fork(this.workerPath, [], {
+      cwd: options.cwd,
+      env,
+      stdio: ["ignore", "pipe", "pipe", "ipc"],
+      execPath: process.execPath,
+    });
+    this.child = child;
+
+    child.on("message", (message: unknown) => {
+      if (this.child === child) this.onMessage(message);
+    });
+    child.on("error", (error) => {
+      if (this.child !== child) return;
+      this.child = null;
+      this.handlers = null;
+      handlers.onError(error);
+    });
+    child.on("exit", (code, signal) => {
+      if (this.child !== child) return;
+      this.child = null;
+      this.handlers = null;
+      handlers.onExit(code, signal);
+    });
+    forwardStream(child.stdout, "[easylog-worker]");
+    forwardStream(child.stderr, "[easylog-worker]");
+  }
+
+  onMessage(raw: unknown): void {
+    if (!raw || typeof raw !== "object") return;
+    const message = raw as Record<string, unknown>;
+    if (message.type === "ready") return;
+    if (message.type === "status") {
+      const phase = typeof message.phase === "string" ? message.phase : "idle";
+      this.phase = phase as WorkerPhase;
+      this.autoPong = phase === "loading" || phase === "compiling";
+      if (typeof message.message === "string" && message.message) log(message.message);
+      return;
+    }
+    if (message.type === "settled") {
+      this.phase = "idle";
+      this.autoPong = false;
+    }
+    this.handlers?.onMessage(message);
+  }
+
+  send(message: Record<string, unknown>): boolean {
+    const child = this.child;
+    if (!child || !child.connected) return false;
+    if (message.type === "run") {
+      this.phase = "loading";
+      this.autoPong = true;
+    } else if (message.type === "ping" && this.autoPong) {
+      this.handlers?.onMessage({ type: "pong" });
+      return true;
+    }
+    try {
+      child.send(message);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  isAlive(): boolean {
+    const child = this.child;
+    return Boolean(
+      child && child.exitCode === null && child.signalCode === null && !child.killed && child.connected,
+    );
+  }
+
+  kill(signal: NodeJS.Signals = "SIGKILL"): void {
+    const child = this.child;
+    this.child = null;
+    this.handlers = null;
+    this.autoPong = false;
+    this.phase = "idle";
+    if (!child) return;
+    try {
+      child.kill(signal);
+    } catch {
+      // The process may already be gone.
+    }
+  }
 }
 
 function ensurePythonScript(script: string): string {

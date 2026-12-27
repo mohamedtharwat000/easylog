@@ -1,7 +1,7 @@
 {
   "name": "easylog",
   "displayName": "EasyLog",
-  "description": "Live JavaScript, TypeScript, and Python scratchpad: runs your file as you type and shows console output inline.",
+  "description": "Live JavaScript, TypeScript, Python, Lua, and C/C++ scratchpad: runs your file as you type and shows console output and values inline.",
   "version": "0.1.0",
   "publisher": "mohamedtharwat000",
   "private": true,
@@ -21,6 +21,9 @@
     "javascript",
     "typescript",
     "python",
+    "lua",
+    "c",
+    "c++",
     "scratchpad",
     "console",
     "live"
@@ -32,7 +35,7 @@
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": false,
-      "description": "EasyLog runs the open JavaScript, TypeScript, or Python file locally."
+      "description": "EasyLog runs the open JavaScript, TypeScript, Python, Lua, C, or C++ file locally."
     },
     "virtualWorkspaces": {
       "supported": false,
@@ -45,6 +48,9 @@
     "onLanguage:typescript",
     "onLanguage:typescriptreact",
     "onLanguage:python",
+    "onLanguage:lua",
+    "onLanguage:c",
+    "onLanguage:cpp",
     "onCommand:easylog.startCurrentFile",
     "onCommand:easylog.stopCurrentFile",
     "onCommand:easylog.startGlobal",
@@ -78,7 +84,7 @@
         "easylog.showValues": {
           "type": "boolean",
           "default": false,
-          "description": "Also show automatic value probes for declarations, destructuring, and expression statements. Off means console-only output plus errors."
+          "description": "Also show automatic value probes for declarations, assignments, and expression statements. Off means console-only output plus errors."
         },
         "easylog.maxFileSizeBytes": {
           "type": "number",

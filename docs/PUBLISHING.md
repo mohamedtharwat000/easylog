@@ -28,7 +28,7 @@ This section is a complete walkthrough for shipping EasyLog to the **VS Code Mar
    ```sh
    npm --prefix server ci
    npm run typecheck
-   npm test                 # 78 server unit + LSP integration tests
+   npm test                 # 105 server unit + LSP integration tests
    npm run test:vscode      # 10 VS Code integration tests (needs local VS Code)
    npm run build
    cargo build --release --target wasm32-wasip2
@@ -190,7 +190,7 @@ Read the official prerequisites before preparing the PR: [Publishing Prerequisit
    cp target/wasm32-wasip2/release/easylog.wasm extension.wasm
    ```
 
-   Install it in Zed as a dev extension and confirm logs, hover, errors, start/stop, and Python all work.
+   Install it in Zed as a dev extension and confirm logs, hover, errors, start/stop, Python, Lua, and C/C++ all work.
 3. Commit and push the release commit to your public repository on a branch (for example `main`), and tag it:
 
    ```sh
