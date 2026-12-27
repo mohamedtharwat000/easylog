@@ -26,7 +26,16 @@ import {
   supportedLanguageIds,
 } from "../../shared/languages";
 import { mergeLanguage } from "../../shared/dialog";
-import { CLanguageAdapter, JavaScriptLanguageAdapter, LuaLanguageAdapter, PythonLanguageAdapter } from "../src/languages";
+import {
+  CLanguageAdapter,
+  GoLanguageAdapter,
+  JavaLanguageAdapter,
+  JavaScriptLanguageAdapter,
+  LuaLanguageAdapter,
+  PythonLanguageAdapter,
+  RustLanguageAdapter,
+  SwiftLanguageAdapter,
+} from "../src/languages";
 import { LanguageRegistry, createDefaultLanguageRegistry } from "../src/languages";
 import type { LanguageAdapter, LanguageRunRequest } from "../src/languages/types";
 import { RunnerClient } from "../src/runner-client";
@@ -153,7 +162,7 @@ function diagnosticTexts(notifications: Array<{ method: string; params: any }>):
 
 test("shared language catalog drives document paths and editor language lists", () => {
   const ids = supportedLanguageIds();
-  for (const id of ["javascript", "javascriptreact", "typescript", "typescriptreact", "python", "lua", "c", "cpp"]) {
+  for (const id of ["javascript", "javascriptreact", "typescript", "typescriptreact", "python", "lua", "c", "cpp", "java", "go", "swift", "rust"]) {
     assert.ok(ids.includes(id), `catalog includes ${id}`);
   }
   assert.equal(isSupportedLanguageId("python"), true);
@@ -180,7 +189,19 @@ test("shared language catalog drives document paths and editor language lists", 
   assert.equal(languageExtension("c"), ".c");
   assert.equal(languageExtension("cpp"), ".cpp");
 
-  assert.equal(supportedLanguageDisplayList(), "JavaScript, TypeScript, Python, Lua, C, or C++");
+  assert.equal(descriptorForFilename("src/Main.java")?.id, "java");
+  assert.equal(descriptorForFilename("cmd/server/main.go")?.id, "go");
+  assert.equal(descriptorForFilename("Sources/App.swift")?.id, "swift");
+  assert.equal(descriptorForFilename("src/lib.rs")?.id, "rust");
+  assert.equal(languageExtension("java"), ".java");
+  assert.equal(languageExtension("go"), ".go");
+  assert.equal(languageExtension("swift"), ".swift");
+  assert.equal(languageExtension("rust"), ".rs");
+
+  assert.equal(
+    supportedLanguageDisplayList(),
+    "JavaScript, TypeScript, Python, Lua, C, C++, Java, Go, Swift, or Rust",
+  );
 });
 
 test("dialog fence languages prefer richer languages when lines merge", () => {
@@ -224,16 +245,24 @@ test("default registry injects every built-in language adapter", () => {
   const registry = createDefaultLanguageRegistry();
   assert.deepEqual(
     registry.all().map((adapter) => adapter.id),
-    ["javascript", "python", "lua", "c", "cpp"],
+    ["javascript", "python", "lua", "c", "cpp", "java", "go", "swift", "rust"],
   );
   assert.ok(registry.forLanguageId("python") instanceof PythonLanguageAdapter);
   assert.ok(registry.forLanguageId("typescript") instanceof JavaScriptLanguageAdapter);
   assert.ok(registry.forLanguageId("lua") instanceof LuaLanguageAdapter);
   assert.ok(registry.forLanguageId("c") instanceof CLanguageAdapter);
   assert.ok(registry.forLanguageId("cpp") instanceof CLanguageAdapter);
+  assert.ok(registry.forLanguageId("java") instanceof JavaLanguageAdapter);
+  assert.ok(registry.forLanguageId("go") instanceof GoLanguageAdapter);
+  assert.ok(registry.forLanguageId("swift") instanceof SwiftLanguageAdapter);
+  assert.ok(registry.forLanguageId("rust") instanceof RustLanguageAdapter);
   assert.equal(registry.forDocument("plaintext", "/p/main.c")?.id, "c");
   assert.equal(registry.forDocument("plaintext", "/p/main.cpp")?.id, "cpp");
   assert.equal(registry.forDocument("plaintext", "/p/data.lua")?.id, "lua");
+  assert.equal(registry.forDocument("plaintext", "/p/Main.java")?.id, "java");
+  assert.equal(registry.forDocument("plaintext", "/p/main.go")?.id, "go");
+  assert.equal(registry.forDocument("plaintext", "/p/main.swift")?.id, "swift");
+  assert.equal(registry.forDocument("plaintext", "/p/main.rs")?.id, "rust");
   assert.ok(registry.forLanguageId("pythonreact") === null);
 });
 
@@ -272,6 +301,28 @@ test("language adapters own their skip rules and runner protocol messages", () =
     python.createRunMessage({ id: 8, code: "print(1)", filename: "/p/app.py", showValues: false, timeoutMs: 700 }),
     { id: 8, code: "print(1)", filename: "/p/app.py", showValues: false, asyncTimeoutMs: 700 },
   );
+
+  for (const Adapter of [
+    JavaLanguageAdapter,
+    GoLanguageAdapter,
+    SwiftLanguageAdapter,
+    RustLanguageAdapter,
+  ]) {
+    const adapter = new Adapter();
+    assert.equal(adapter.skipReason({ filename: `/p/main${adapter.extensions[0]}`, languageId: adapter.languageIds[0], text: "" }), null);
+    assert.deepEqual(
+      adapter.createRunMessage({ id: 9, code: "code", filename: "/p/main.x", showValues: true, timeoutMs: 800 }),
+      {
+        id: 9,
+        code: "code",
+        filename: "/p/main.x",
+        showValues: true,
+        timeoutMs: 800,
+        asyncTimeoutMs: 800,
+      },
+      `${adapter.id} sends console-only source and timeout hints`,
+    );
+  }
 });
 
 test("EasyLogServer injects language adapters through its registry", async () => {

@@ -218,7 +218,7 @@ All settings are optional and have the same names, defaults, and ranges in both 
 
 **Runtimes:**
 
-JavaScript/TypeScript use the built-in Node.js VM runner. Python, Lua, and C/C++ always run from pinned npm/WebAssembly packages; EasyLog does not discover or use system Python, Lua, or C/C++ toolchains, and legacy `EASYLOG_PYTHON`, `EASYLOG_LUA`, `EASYLOG_CC`, and `EASYLOG_CXX` overrides are ignored.
+JavaScript/TypeScript use the built-in Node.js VM runner. Python, Lua, C/C++, Java, Go, Swift, and Rust always run from pinned npm/WebAssembly packages; EasyLog does not discover or use system toolchains, and legacy `EASYLOG_PYTHON`, `EASYLOG_LUA`, `EASYLOG_CC`, and `EASYLOG_CXX` overrides are ignored.
 
 | Language | Runtime | Package |
 | --- | --- | --- |
@@ -226,6 +226,10 @@ JavaScript/TypeScript use the built-in Node.js VM runner. Python, Lua, and C/C++
 | Lua | wasmoon (Lua 5.4 in WebAssembly) | `wasmoon@1.16.0` |
 | C | Clang WASM with bundled sysroot | `@live-codes/clang-wasm@0.3.0` |
 | C++ | Clang WASM with bundled sysroot | `@live-codes/clang-wasm@0.3.0` |
+| Java | Java WASM (javac + TeaVM; console-only) | `@live-codes/java-wasm@0.1.0` |
+| Go | Yaegi interpreter (console-only) | `@browserrun/go@0.1.0` + `@bjorn3/browser_wasi_shim@0.4.2` |
+| Swift | Swift WASM compiler and linker (console-only) | `@live-codes/swift-wasm@0.1.0` |
+| Rust | Miri interpreter (console-only) | `@live-codes/wasm-rustc@0.2.0` + `@bjorn3/browser_wasi_shim@0.4.2` |
 
 - Runtime packages are downloaded from npm on first use, checked against pinned SHA-512 hashes, and unpacked into `~/.easylog/runtimes/<id>/<version>/`. Both editors share the cache, and later runs work offline. `EASYLOG_RUNTIME_DIR` moves the cache root. Downloads and compilation do not count against `timeoutMs` or `syncTimeoutMs`.
 - Package runtimes execute in a forked Node worker (`server/dist/easylog-worker.cjs`). While the worker is loading or compiling, the server answers heartbeats on its behalf; once user code starts, the normal `syncTimeoutMs` watchdog applies, and the worker is killed with `SIGKILL` if it stops responding. The next edit starts a fresh worker.

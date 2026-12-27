@@ -1,7 +1,7 @@
 {
   "name": "easylog",
   "displayName": "EasyLog",
-  "description": "Live JavaScript, TypeScript, Python, Lua, and C/C++ scratchpad: runs your file as you type and shows console output and values inline.",
+  "description": "Live JavaScript, TypeScript, Python, Lua, C/C++, Java, Go, Swift, and Rust scratchpad: runs your file as you type and shows console output and values inline.",
   "version": "0.1.0",
   "publisher": "mohamedtharwat000",
   "private": true,
@@ -24,6 +24,10 @@
     "lua",
     "c",
     "c++",
+    "java",
+    "go",
+    "swift",
+    "rust",
     "scratchpad",
     "console",
     "live"
@@ -35,7 +39,7 @@
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": false,
-      "description": "EasyLog runs the open JavaScript, TypeScript, Python, Lua, C, or C++ file locally."
+      "description": "EasyLog runs the open JavaScript, TypeScript, Python, Lua, C/C++, Java, Go, Swift, or Rust file locally."
     },
     "virtualWorkspaces": {
       "supported": false,
@@ -51,6 +55,10 @@
     "onLanguage:lua",
     "onLanguage:c",
     "onLanguage:cpp",
+    "onLanguage:java",
+    "onLanguage:go",
+    "onLanguage:swift",
+    "onLanguage:rust",
     "onCommand:easylog.startCurrentFile",
     "onCommand:easylog.stopCurrentFile",
     "onCommand:easylog.startGlobal",

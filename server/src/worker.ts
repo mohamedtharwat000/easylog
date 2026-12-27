@@ -1,7 +1,7 @@
 /**
  * Bundled runtime worker (`dist/easylog-worker.cjs`) that hosts the pinned
- * package runtimes: Pyodide for Python, wasmoon for Lua, and Clang WASM for
- * C/C++.
+ * package runtimes: Pyodide for Python, wasmoon for Lua, Clang WASM for C/C++,
+ * java-wasm for Java, Yaegi for Go, swift-wasm for Swift, and Miri for Rust.
  *
  * It runs as a forked Node child process speaking IPC messages. The parent
  * (`WorkerTransport`) uses the same JSON messages as the other runners, plus
@@ -14,13 +14,21 @@ import { singleLinePreview } from "./event-limiter";
 import { log } from "./logging";
 import { runClang } from "./worker/clang-backend";
 import type { WorkerContext, WorkerRunMessage } from "./worker/context";
+import { runGo } from "./worker/go-backend";
+import { runJava } from "./worker/java-backend";
 import { runLua } from "./worker/lua-backend";
 import { runPyodide } from "./worker/pyodide-backend";
+import { runRust } from "./worker/rust-backend";
+import { runSwift } from "./worker/swift-backend";
 
 const RUNTIME_LABELS: Record<string, string> = {
   pyodide: "Pyodide",
   wasmoon: "Lua WASM",
   clang: "Clang WASM",
+  java: "Java WASM",
+  go: "Go WASM",
+  swift: "Swift WASM",
+  rust: "Rust Miri",
 };
 
 function send(message: unknown): void {
@@ -47,6 +55,18 @@ async function runBackend(message: WorkerRunMessage, ctx: WorkerContext): Promis
       return;
     case "clang":
       await runClang(message, ctx);
+      return;
+    case "java":
+      await runJava(message, ctx);
+      return;
+    case "go":
+      await runGo(message, ctx);
+      return;
+    case "swift":
+      await runSwift(message, ctx);
+      return;
+    case "rust":
+      await runRust(message, ctx);
       return;
     default:
       throw new Error(`Unknown runtime: ${String(message.runtime)}`);

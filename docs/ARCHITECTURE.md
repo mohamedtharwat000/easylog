@@ -14,7 +14,11 @@ VS Code ──LSP──▶ VS Code adapter (vscode/) ──▶ LSP server (serve
                                                    └── Package runtime worker (server/src/worker.ts)
                                                         ├── Pyodide (Python)
                                                         ├── wasmoon (Lua)
-                                                        └── Clang WASM (C/C++)
+                                                        ├── Clang WASM (C/C++)
+                                                        ├── Java WASM (Java)
+                                                        ├── Yaegi via WASI shim (Go)
+                                                        ├── Swift WASM (Swift)
+                                                        └── Miri via WASI shim (Rust)
 ```
 
 Both editors speak the same LSP protocol to the same language server. For every source line the server builds a compact preview and a fenced code block with the full, pretty-printed output. Error lines are always published as error diagnostics so they keep a red range and copy action; value-only lines are published according to the client:
@@ -32,6 +36,10 @@ Both editors speak the same LSP protocol to the same language server. For every 
    - **Python:** an embedded runner script executes inside Pyodide in the runtime worker. The worker mounts the document folder and workspace into Pyodide's virtual filesystem with NODEFS, so local module imports and relative file reads work. The script captures `print`/stdout/stderr, compiles the file with top-level `await`, instruments assignments and expression statements via the AST when `showValues` is on, tracks `asyncio` tasks, enforces `timeoutMs` on the await loop, and reports tracebacks, syntax-error code frames, and typed values.
    - **Lua:** `server/src/lua-instrument.ts` inserts `__easylog_probe(...)` calls on the same line as declarations, assignments, and expression statements (or leaves the source untouched when `showValues` is off). The embedded Lua prelude runs in a fresh wasmoon Lua 5.4 engine per edit; it captures `print`/`io.write` with source lines through `debug.getinfo`, formats tables with a cycle-safe printer, reports tracebacks and syntax-error code frames, and emits protocol messages through the `__easylog_emit_raw` callback injected by the worker.
    - **C/C++:** `server/src/c-instrument.ts` tokenizes the translation unit, skips preprocessor lines, comments, class/struct bodies, and lambda bodies, records `__easylog_line(N)` markers before statements, wraps single-statement control bodies in braces, and (when `showValues` is on) appends `__easylog_probe*` calls after initialized declarations and assignments/increments. A prelude (`server/src/c-runtime-script.ts`) defines the markers, probe macros, C `_Generic` array printer, and C++ stream printer; it ends with `#line 1` so compiler diagnostics keep original line numbers. The worker compiles the instrumented source with `@live-codes/clang-wasm`'s low-level toolchain and executes it synchronously with the bundled sysroot. `server/src/c-output.ts` parses stdout sentinels, plain stdout/stderr, exit status, and compiler diagnostics into events.
+   - **Java:** `server/src/worker/java-backend.ts` evaluates the browser worker script shipped by `@live-codes/java-wasm` in the worker process with a minimal `self` bridge and a local-file `fetch` shim, then drives its `init`/`run` protocol. Each edit is compiled as `Main.java` with real `javac` and executed through TeaVM. `server/src/java-output.ts` maps `javac` diagnostics to their source lines and folds plain stdout, stderr, and TeaVM error strings into events. Console-only; no value probes.
+   - **Go:** `server/src/worker/go-backend.ts` loads `@browserrun/go`'s `yaegi.wasm` once and runs each edit in a fresh WASI instance from `@bjorn3/browser_wasi_shim`, with `main.go` preopened under `/w`. `server/src/go-output.ts` parses Yaegi's `/w/main.go:line:col:` compile errors, panics (dropping the interpreter stack), `os.Exit` pseudo-panics, and reports a missing `func main()` instead of exiting silently. Console-only; no value probes.
+   - **Swift:** `server/src/worker/swift-backend.ts` evaluates `@live-codes/swift-wasm`'s browser worker IIFE with the same `self`/`fetch` bridge, initializes and warms up the toolchain during the loading phase, then runs each edit. Compile diagnostics keep their compiler code frames; a runtime trap arrives as a worker `error` message. `server/src/swift-output.ts` turns both into events. Console-only; no value probes.
+   - **Rust:** `server/src/worker/rust-backend.ts` decompresses and compiles Miri from `@live-codes/wasm-rustc` plus its gzipped sysroot once, then runs each edit in a fresh WASI instance with `main.rs` at `/` and the sysroot at `/sysroot`. Snippets without `fn main` are wrapped in one (line numbers shifted back). `server/src/rust-output.ts` parses standard `rustc` diagnostics, extracts the user-facing panic block from Miri's unwind tail, and reports nonzero exits. Console-only; no value probes.
 5. Runners report events (logs, values, errors) back over the shared run protocol. The JS runner and the package runtime worker both speak IPC messages (`run`, `events`, `topLevelSettled`, `settled`); the worker adds `ping`/`pong` heartbeats and `status` phase updates. Each event carries its call-site line/column and a compact preview plus full formatted text.
 6. The server turns events into line diagnostics/inlay hints, hover dialogs, copy details, and error diagnostics, and publishes them to the editor.
 7. Blocking code trips the `syncTimeoutMs` watchdog; `RunnerClient` kills and replaces the runner on the next edit. Unused runners exit after 30 seconds of idleness.
@@ -40,19 +48,19 @@ Both editors speak the same LSP protocol to the same language server. For every 
 
 - `LanguageAdapter` declares a runtime family's id, language ids, file extensions, skip rules, how to create a per-document runner wired to a transport, and how to build a run-protocol message.
 - `LanguageRegistry` resolves documents by LSP language id first and file extension second; unknown documents are left alone. Duplicate language ids are rejected at construction.
-- `EasyLogServer` receives the registry through its constructor; `server/src/main.ts` is the process composition root and injects `createDefaultLanguageRegistry()` (JavaScript/TypeScript, Python, Lua, C, C++). There are no hard-coded JavaScript branches in the server.
+- `EasyLogServer` receives the registry through its constructor; `server/src/main.ts` is the process composition root and injects `createDefaultLanguageRegistry()` (JavaScript/TypeScript, Python, Lua, C, C++, Java, Go, Swift, Rust). There are no hard-coded JavaScript branches in the server.
 - `RunnerClient` depends only on `RunnerTransport`. It owns lifecycle, watchdog, cancellations/restarts, and idle exit without knowing which language is running. Built-in transports are `NodeForkTransport` (JavaScript/TypeScript) and `WorkerTransport` (the pinned package runtimes).
 
-**Runtimes.** JavaScript/TypeScript use the built-in Node VM runner only. Python, Lua, and C/C++ always run from one pinned npm/WebAssembly package each; no system interpreter or compiler discovery is performed, and legacy `EASYLOG_PYTHON`, `EASYLOG_LUA`, `EASYLOG_CC`, and `EASYLOG_CXX` variables are ignored. This keeps behavior deterministic across machines and editors.
+**Runtimes.** JavaScript/TypeScript use the built-in Node VM runner only. Every other language runs from pinned npm/WebAssembly packages; no system interpreter or compiler discovery is performed, and legacy `EASYLOG_PYTHON`, `EASYLOG_LUA`, `EASYLOG_CC`, and `EASYLOG_CXX` variables are ignored. This keeps behavior deterministic across machines and editors.
 
-- `server/src/runtimes/catalog.ts` pins package runtimes, versions, tarball URLs, and SHA-512 integrity values: `pyodide@314.0.8` (Python), `wasmoon@1.16.0` (Lua), and `@live-codes/clang-wasm@0.3.0` (C/C++, plus its pinned dependencies).
-- `server/src/runtimes/cache.ts` downloads on demand with a 120-second per-package timeout, verifies the checksum, extracts the npm tarball into `~/.easylog/runtimes/<id>/<version>/node_modules` (or `EASYLOG_RUNTIME_DIR`), writes a `runtime.json` marker, and atomically renames the temp directory. Concurrent callers share one in-flight download, and later runs reuse the cache without network access.
-- `WorkerTransport` forks `server/dist/easylog-worker.cjs` with an IPC channel and stamps its runtime id onto each `run` message. `server/src/worker.ts` processes one run at a time and dispatches to `worker/{pyodide,lua,clang}-backend.ts`. The parent auto-answers heartbeats while the worker reports `loading`/`compiling`; once it reports `running`, the worker itself must answer, so a blocking WASM loop trips `syncTimeoutMs` and the parent kills the worker with `SIGKILL`. A fresh worker starts on the next edit.
-- `server/src/event-limiter.ts` mirrors the JS/Python runner caps (40 events per line, 5000 per run, 240-character previews, 50,000-character details) for backends that build events in TypeScript (C/C++ output parsing and the worker's fatal-error event).
+- `server/src/runtimes/catalog.ts` pins package runtimes, versions, tarball URLs, and SHA-512 integrity values: `pyodide@314.0.8` (Python), `wasmoon@1.16.0` (Lua), `@live-codes/clang-wasm@0.3.0` (C/C++, plus its pinned dependencies), `@live-codes/java-wasm@0.1.0` (Java), `@browserrun/go@0.1.0` + `@bjorn3/browser_wasi_shim@0.4.2` (Go), `@live-codes/swift-wasm@0.1.0` (Swift), and `@live-codes/wasm-rustc@0.2.0` + `@bjorn3/browser_wasi_shim@0.4.2` (Rust).
+- `server/src/runtimes/cache.ts` downloads on demand with a 10-minute per-package timeout (large toolchains: Swift ~74 MB, Rust ~59 MB), verifies the checksum, extracts the npm tarball into `~/.easylog/runtimes/<id>/<version>/node_modules` (or `EASYLOG_RUNTIME_DIR`), writes a `runtime.json` marker, and atomically renames the temp directory. Concurrent callers share one in-flight download, and later runs reuse the cache without network access.
+- `WorkerTransport` forks `server/dist/easylog-worker.cjs` with an IPC channel and stamps its runtime id onto each `run` message. `server/src/worker.ts` processes one run at a time and dispatches to `worker/{pyodide,lua,clang,java,go,swift,rust}-backend.ts` and `file-fetch.ts` (the local-file `fetch` shim for Java and Swift). The parent auto-answers heartbeats while the worker reports `loading`/`compiling`; once it reports `running`, the worker itself must answer, so a blocking WASM loop trips `syncTimeoutMs` and the parent kills the worker with `SIGKILL`. A fresh worker starts on the next edit.
+- `server/src/event-limiter.ts` mirrors the JS/Python runner caps (40 events per line, 5000 per run, 240-character previews, 50,000-character details) for backends that build events in TypeScript (C/C++ output parsing, the console-only language parsers in `server/src/{java,go,swift,rust}-output.ts`, and the worker's fatal-error event).
 
 ## Adding a new language
 
-To add a runtime (for example Java or Ruby), implement the same seam:
+To add a runtime (for example Ruby or C#), implement the same seam:
 
 1. **Describe the language in the shared catalog** (`shared/languages.ts`): add a `LanguageDescriptor` with a runtime family `id`, `displayName`, `languageIds` (LSP id → default extension), `extensions`, and `languageNames`. The VS Code adapter derives its supported language ids from this catalog; the server registry and the Zed manifest use the same ids.
 2. **Implement a `LanguageAdapter`** in `server/src/languages/<language>.ts` (the transport class in this sketch is illustrative; step 3 implements it):
@@ -126,7 +134,7 @@ shared/document.ts           Shared document path resolution
 shared/languages.ts          Shared language catalog (ids, extensions, display names)
 shared/pause.ts              Shared per-file start/stop overrides and global stop switch
 bin/easylog-toggle           Node.js CLI for the four start/stop tasks (Zed tasks call it)
-examples/                    Small demo files (JS, TS, imports)
+examples/                    Small demo files (JS, TS, Lua, C, C++, Java, Go, Swift, Rust, imports)
 vscode/extension.ts          VS Code adapter: server lifecycle, document sync, commands, copy action
 vscode/view.ts               VS Code diagnostics, inline previews, hover, copy support
 vscode/lsp-client.ts         Minimal LSP stdio client (no runtime dependencies)
@@ -143,11 +151,16 @@ server/src/lua-runner-script.ts Embedded Lua prelude executed by wasmoon
 server/src/c-instrument.ts   C/C++ tokenizer, statement markers, and value probes
 server/src/c-runtime-script.ts C/C++ prelude (markers, probe macros, array/value printers)
 server/src/c-output.ts       C/C++ output sentinel parsing and compiler diagnostics
+server/src/console-events.ts Shared plain-console event helpers for console-only runtimes
+server/src/java-output.ts    Java javac/TeaVM output parsing
+server/src/go-output.ts      Yaegi/Go output parsing
+server/src/swift-output.ts   Swift diagnostics and trap parsing
+server/src/rust-output.ts    rustc diagnostics and Miri panic parsing
 server/src/event-limiter.ts  Shared event caps for backends that build events in TypeScript
-server/src/worker.ts         Package runtime worker entry (Pyodide, wasmoon, Clang WASM)
+server/src/worker.ts         Package runtime worker entry (Pyodide, wasmoon, Clang, Java, Go, Swift, Rust)
 server/src/worker/           Worker protocol types and per-runtime backends
 server/src/runtimes/         Pinned package runtime catalog and verified asset cache
-server/src/languages/        Language adapters (types.ts, registry.ts, javascript.ts, python.ts, lua.ts, c.ts)
+server/src/languages/        Language adapters (types.ts, registry.ts, javascript.ts, python.ts, lua.ts, c.ts, java.ts, go.ts, swift.ts, rust.ts)
 server/src/server.ts         LSP server: document lifecycle, runs, pause/reload
 server/src/diagnostics.ts    Inline previews, inlay hints, full Markdown dialog rendering
 server/src/format.ts         Value/console formatting helpers
@@ -156,4 +169,4 @@ server/test/                 Node test suite (instrumentation, adapters, runtime
 dist/                        Built VS Code extension (dist/extension.js) and test bundles
 ```
 
-`examples/` contains small files you can open to see EasyLog in action: `demo.ts` (declarations, logs, timers), `demo.js` (plain JS), `demo.lua` (Lua tables and loops), `demo.c` and `demo.cpp` (C/C++ programs), and `imports.ts` + `math.ts` (local TypeScript imports).
+`examples/` contains small files you can open to see EasyLog in action: `demo.ts` (declarations, logs, timers), `demo.js` (plain JS), `demo.lua` (Lua tables and loops), `demo.c` and `demo.cpp` (C/C++ programs), `demo.java`, `demo.go`, `demo.swift`, and `demo.rs` (console-only package runtimes), and `imports.ts` + `math.ts` (local TypeScript imports).

@@ -63,12 +63,48 @@ const CPP_LANGUAGE: LanguageDescriptor = Object.freeze({
   languageNames: Object.freeze(["C++"]),
 });
 
+const JAVA_LANGUAGE: LanguageDescriptor = Object.freeze({
+  id: "java",
+  displayName: "Java",
+  languageIds: Object.freeze({ java: ".java" }),
+  extensions: Object.freeze([".java"]),
+  languageNames: Object.freeze(["Java"]),
+});
+
+const GO_LANGUAGE: LanguageDescriptor = Object.freeze({
+  id: "go",
+  displayName: "Go",
+  languageIds: Object.freeze({ go: ".go" }),
+  extensions: Object.freeze([".go"]),
+  languageNames: Object.freeze(["Go"]),
+});
+
+const SWIFT_LANGUAGE: LanguageDescriptor = Object.freeze({
+  id: "swift",
+  displayName: "Swift",
+  languageIds: Object.freeze({ swift: ".swift" }),
+  extensions: Object.freeze([".swift"]),
+  languageNames: Object.freeze(["Swift"]),
+});
+
+const RUST_LANGUAGE: LanguageDescriptor = Object.freeze({
+  id: "rust",
+  displayName: "Rust",
+  languageIds: Object.freeze({ rust: ".rs" }),
+  extensions: Object.freeze([".rs"]),
+  languageNames: Object.freeze(["Rust"]),
+});
+
 export const LANGUAGE_CATALOG: readonly LanguageDescriptor[] = Object.freeze([
   JAVASCRIPT_LANGUAGE,
   PYTHON_LANGUAGE,
   LUA_LANGUAGE,
   C_LANGUAGE,
   CPP_LANGUAGE,
+  JAVA_LANGUAGE,
+  GO_LANGUAGE,
+  SWIFT_LANGUAGE,
+  RUST_LANGUAGE,
 ]);
 
 function matchesExtension(filename: string, extensions: readonly string[]): boolean {
@@ -127,7 +163,7 @@ export function supportedLanguageDisplayNames(): string[] {
   return names;
 }
 
-/** "JavaScript, TypeScript, Python, Lua, C, or C++" */
+/** "JavaScript, TypeScript, Python, Lua, C, C++, Java, Go, Swift, or Rust" */
 export function supportedLanguageDisplayList(): string {
   const names = supportedLanguageDisplayNames();
   if (names.length <= 1) return names.join("");

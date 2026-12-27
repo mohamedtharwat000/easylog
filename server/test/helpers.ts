@@ -138,6 +138,14 @@ export function languageIdFor(filePath: string): string {
     case ".hh":
     case ".hxx":
       return "cpp";
+    case ".java":
+      return "java";
+    case ".go":
+      return "go";
+    case ".swift":
+      return "swift";
+    case ".rs":
+      return "rust";
     default:
       return "javascript";
   }

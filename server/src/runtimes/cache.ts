@@ -17,7 +17,9 @@ import { runtimeDefinition, type RuntimeDefinition, type RuntimeId } from "./cat
 
 const CACHE_DIR_ENV = "EASYLOG_RUNTIME_DIR";
 const MARKER_FILE = "runtime.json";
-const DOWNLOAD_TIMEOUT_MS = 120_000;
+// Large toolchains (Swift is ~74 MB, Rust ~59 MB) need more than a couple of
+// minutes on slow connections, so each download gets a generous 10 minutes.
+const DOWNLOAD_TIMEOUT_MS = 600_000;
 const inflight = new Map<string, Promise<string>>();
 
 export interface EnsureRuntimeOptions {

@@ -2,7 +2,7 @@
 
 [← Back to README](../README.md)
 
-**Audited:** 2026-12-26 (UTC), against the public npm registry and package tarballs. **Implemented:** 2026-12-27 (see [Implementation status](#implementation-status-2026-12-27)). **Follow-up evaluation:** 2026-12-27 for C#, Dart, Swift, Java, Rust, and Go (see [Six-language follow-up](#six-language-follow-up-c-dart-swift-java-rust-go-2026-12-27)).
+**Audited:** 2026-12-26 (UTC), against the public npm registry and package tarballs. **Implemented:** 2026-12-27 for Python, Lua, C/C++, Java, Go, Swift, and Rust (see [Implementation status](#implementation-status-2026-12-27)). **Follow-up evaluation:** 2026-12-27 for C#, Dart, Swift, Java, Rust, and Go (see [Six-language follow-up](#six-language-follow-up-c-dart-swift-java-rust-go-2026-12-27)).
 
 **Environment:** Node.js 24.18.0 on macOS arm64. Java was checked in headless Google Chrome 159.0.8154.113 during the original audit; the follow-up ran all Node tests directly in Node with a local-file `fetch` shim where a package expects browser fetch. Sizes are npm `unpackedSize` (not the full installed tree with dependencies); download counts are npm weekly downloads at audit time. Timings are single runs on this machine, not benchmarks.
 
@@ -12,7 +12,7 @@ The answer is **yes, more than expected — including real C, C++, Java, and Rus
 
 ## Implementation status (2026-12-27)
 
-EasyLog now ships **package-only runtimes** for every non-JavaScript language: **Python, Lua, and C/C++ each run from exactly one pinned npm/WebAssembly package**, with no system interpreter or compiler discovery. JavaScript and TypeScript keep the built-in Node.js VM runner. Runtime packages are downloaded on first use, verified with SHA-512 integrity, and cached under `~/.easylog/runtimes/` — never bundled in the extension. This keeps runtime behavior deterministic across machines and editors.
+EasyLog now ships **package-only runtimes** for every non-JavaScript language: **Python, Lua, C/C++, Java, Go, Swift, and Rust each run from pinned npm/WebAssembly packages**, with no system interpreter or compiler discovery. JavaScript and TypeScript keep the built-in Node.js VM runner. Runtime packages are downloaded on first use, verified with SHA-512 integrity, and cached under `~/.easylog/runtimes/` — never bundled in the extension. This keeps runtime behavior deterministic across machines and editors.
 
 | Language | Runtime package | Value probes | Status |
 | --- | --- | --- | --- |
@@ -20,10 +20,10 @@ EasyLog now ships **package-only runtimes** for every non-JavaScript language: *
 | Python | `pyodide@314.0.8` | yes | **implemented (package-only)** |
 | Lua | `wasmoon@1.16.0` | yes | **implemented (package-only)** |
 | C / C++ | `@live-codes/clang-wasm@0.3.0` | yes (C17/C++17 subset; see README) | **implemented (package-only)** |
-| Java | `@live-codes/java-wasm@0.1.0` (Node worker shim verified) | — | verified, not yet wired |
-| Go | `@browserrun/go@0.1.0` + `@bjorn3/browser_wasi_shim` (Node runner verified) | — | verified, not yet wired |
-| Swift | `@live-codes/swift-wasm@0.1.0` (Node worker shim verified) | — | verified, not yet wired |
-| Rust | `@live-codes/wasm-rustc@0.2.0` + own Miri runner (Node verified) | — | verified with limits, not yet wired |
+| Java | `@live-codes/java-wasm@0.1.0` (javac + TeaVM) | — (console-only) | **implemented (package-only)** |
+| Go | `@browserrun/go@0.1.0` + `@bjorn3/browser_wasi_shim@0.4.2` (Yaegi) | — (console-only) | **implemented (package-only)** |
+| Swift | `@live-codes/swift-wasm@0.1.0` | — (console-only) | **implemented (package-only)** |
+| Rust | `@live-codes/wasm-rustc@0.2.0` + `@bjorn3/browser_wasi_shim@0.4.2` (Miri) | — (console-only) | **implemented (package-only, pure Rust + std)** |
 | C# | `@live-codes/blazor-wasm@0.1.1` (Blazor browser host) | — | deferred: browser-only |
 | Dart | `@live-codes/dart-wasm@0.7.0` (Web Worker + iframe) | — | deferred: browser-only |
 | Ruby, PHP | — | — | out of scope for now |
@@ -31,11 +31,11 @@ EasyLog now ships **package-only runtimes** for every non-JavaScript language: *
 What is implemented:
 
 - **Runtime cache** (`server/src/runtimes/`): pinned tarballs and SRI hashes in `catalog.ts`, single-flight download with checksum verification, tar.gz extraction, `runtime.json` completion marker, atomic rename, and `EASYLOG_RUNTIME_DIR` override.
-- **Runtime worker** (`server/src/worker.ts`, `server/src/worker/`): a forked Node child process (not `worker_threads`) that hosts Pyodide, wasmoon, and Clang WASM. It answers `ping` during loading/compiling only, so a blocking WASM loop trips `syncTimeoutMs` and is killed with `SIGKILL` by the parent. The compile phase uses `@live-codes/clang-wasm`'s low-level toolchain so compilation stays separate from user-code execution.
-- **Package runtimes**: Python runs the embedded runner script in Pyodide; the document folder and workspace are mounted read-write with NODEFS so local imports and relative reads work, top-level `await`/`asyncio` tasks are limited by `timeoutMs`, and blocking code by `syncTimeoutMs`. Lua runs the shared prelude in a fresh wasmoon Lua 5.4 engine per edit. C/C++ compiles the instrumented source and runs it synchronously with Clang WASM and its bundled sysroot. Legacy `EASYLOG_PYTHON`, `EASYLOG_LUA`, `EASYLOG_CC`, and `EASYLOG_CXX` overrides are ignored, and there are no system-runtime transports.
+- **Runtime worker** (`server/src/worker.ts`, `server/src/worker/`): a forked Node child process (not `worker_threads`) that hosts Pyodide, wasmoon, Clang WASM, Java WASM, Yaegi (Go), Swift WASM, and Miri (Rust). It answers `ping` during loading/compiling only, so a blocking WASM loop trips `syncTimeoutMs` and is killed with `SIGKILL` by the parent. The compile phase uses `@live-codes/clang-wasm`'s low-level toolchain so compilation stays separate from user-code execution.
+- **Package runtimes**: Python runs the embedded runner script in Pyodide; the document folder and workspace are mounted read-write with NODEFS so local imports and relative reads work, top-level `await`/`asyncio` tasks are limited by `timeoutMs`, and blocking code by `syncTimeoutMs`. Lua runs the shared prelude in a fresh wasmoon Lua 5.4 engine per edit. C/C++ compiles the instrumented source and runs it synchronously with Clang WASM and its bundled sysroot. Java evaluates the package's browser worker script behind a minimal `self` + local-file `fetch` shim, compiles each edit as `Main.java` with real `javac`, and runs it via TeaVM; Go runs `yaegi.wasm` per edit in a fresh `@bjorn3/browser_wasi_shim` instance; Swift warms its toolchain during loading and keeps structured diagnostics and runtime traps; Rust decompresses Miri and its sysroot once and runs each edit in a fresh WASI instance (snippets without `fn main` are wrapped). Legacy `EASYLOG_PYTHON`, `EASYLOG_LUA`, `EASYLOG_CC`, and `EASYLOG_CXX` overrides are ignored, and there are no system-runtime transports.
 - **Value probes in every supported language**: JS/TS (existing), Python (existing AST probes, now under Pyodide), Lua (`local`/assignment/expression probes rendered with a cycle-safe table printer), and C/C++ (initialized declarations, assignments, and `++`/`--`; arrays, char arrays, pointers, and streamable C++ values).
 - **Line-aware C/C++ output**: the instrumenter adds line markers and probes on the same source line, the prelude ends with `#line 1` so compiler diagnostics keep original line numbers, and the output parser maps plain stdout/stderr and exit status to the last executed statement. Injected instrumentation is stripped from diagnostic code frames.
-- **Four candidates verified for the Node worker, none wired yet:** Java, Go, Swift, and Rust each ran real code in Node in the 2026-12-27 follow-up. Recommended order is Java → Go → Swift → Rust. Rust no longer has a license gap when run with an in-house Miri/WASI runner over the MIT `@live-codes/wasm-rustc` toolchain (the unlicensed `@live-codes/rust-wasm` wrapper is not needed). C# and Dart packages currently require a browser DOM (Blazor host; Web Worker plus iframe/document), so they remain deferred. Ruby and PHP remain out of scope.
+- **Console-only runtimes wired:** Java, Go, Swift, and Rust run from pinned packages in the existing worker and are console-only (no value probes; stdout/stderr logs attach to line 0, while compile errors, Go panics, and Rust panics map to source lines). `server/src/{java,go,swift,rust}-output.ts` parse their diagnostics and panic/trap output, and `server/src/worker/file-fetch.ts` serves package assets to the Java and Swift worker scripts. C# and Dart packages currently require a browser DOM (Blazor host; Web Worker plus iframe/document), so they remain deferred. Ruby and PHP remain out of scope.
 
 The rest of this document preserves the original audit, with updates in the [Six-language follow-up](#six-language-follow-up-c-dart-swift-java-rust-go-2026-12-27) and the verdict table below. Statements such as "console-only" describe what the packages offered at audit time, not the shipped feature set.
 
@@ -110,10 +110,10 @@ The rest of this document preserves the original audit, with updates in the [Six
 | Python | **Strong** → adopted as the sole Python runtime | `pyodide` | 13.2 MB | **Yes, tested** |
 | Lua | **Strong** → adopted as the sole Lua runtime | `wasmoon` | 0.4 MB | **Yes, tested** |
 | C / C++ | **Good** → adopted as the sole C/C++ runtime | `@live-codes/clang-wasm` | 28.6 MB (about 84 MB expanded) | **Yes, tested** |
-| Java | **Good** — real `javac` + TeaVM, console-only | `@live-codes/java-wasm` | 7.8 MB | **Yes, Node shim verified — not yet wired** |
-| Go | **Good for scratchpads** — Yaegi interpreter, limited stdlib | `@browserrun/go` + `@bjorn3/browser_wasi_shim` | 39.8 MB | **Yes, in-house WASI runner verified — not yet wired** |
-| Swift | **Good** — Swift 6.3.3 compiler + linker, console-only | `@live-codes/swift-wasm` | 73.8 MB | **Yes, worker shim verified — not yet wired** |
-| Rust | **Experimental** — Miri interpreter, console-only, pure Rust + std | `@live-codes/wasm-rustc` + in-house Miri/WASI runner | 59.5 MB | **Yes, own runner verified — not yet wired** |
+| Java | **Good** → adopted for Java, console-only | `@live-codes/java-wasm` | 7.8 MB | **Yes, implemented** |
+| Go | **Good for scratchpads** → adopted for Go, console-only, Yaegi interpreter limits | `@browserrun/go` + `@bjorn3/browser_wasi_shim` | 39.8 MB | **Yes, implemented** |
+| Swift | **Good** → adopted for Swift, console-only | `@live-codes/swift-wasm` | 73.8 MB | **Yes, implemented** |
+| Rust | **Experimental** → adopted for Rust, console-only, pure Rust + std | `@live-codes/wasm-rustc` + `@bjorn3/browser_wasi_shim` | 59.5 MB | **Yes, implemented** |
 | C# | Browser-only today; no Node/WASI package found | `@live-codes/blazor-wasm` (or stale `csharp-wasm-runner`) | 51.6 MB (or 25.2 MB) | No — needs DOM/Blazor host |
 | Dart | Browser-only today; compiler needs Web Worker, runner needs iframe | `@live-codes/dart-wasm` | 46.4 MB | No — needs Web Worker + DOM |
 | Ruby | Possible later; very large download | `@ruby/wasm-wasi` + `@ruby/3.4-wasm-wasi` | 0.5 MB + 92.7 MB | Official WASI build; not tested here |
@@ -125,10 +125,10 @@ The rest of this document preserves the original audit, with updates in the [Six
 2. **Python via Pyodide** — done: the sole Python runtime, with local-module mounts, top-level `await`, `timeoutMs`, and value probes.
 3. **Lua via wasmoon** — done: the sole Lua runtime, with value probes and line-aware output.
 4. **C / C++ via `@live-codes/clang-wasm`** — done: the sole C/C++ runtime, with compile diagnostics and value probes.
-5. **Java via `@live-codes/java-wasm`** — recommended next: the Node worker shim is verified; real Java 25 source is compiled by `javac` and run through TeaVM's WasmGC subset.
-6. **Go via `@browserrun/go` + WASI shim** — next after Java: in-house Node runner verified; Yaegi interpreter limits apply.
-7. **Swift via `@live-codes/swift-wasm`** — third: Node worker shim verified with structured diagnostics, multi-file, and stdin; 73.8 MB lazy download.
-8. **Rust via `@live-codes/wasm-rustc` + in-house Miri runner** — fourth: no wrapper license gap with the MIT toolchain, but pure Rust + `std` only and noisy panics.
+5. **Java via `@live-codes/java-wasm`** — done: real Java source compiled by `javac` and run through TeaVM's WasmGC subset; console-only.
+6. **Go via `@browserrun/go` + WASI shim** — done: Yaegi interpreter runner; console-only, interpreter limits apply.
+7. **Swift via `@live-codes/swift-wasm`** — done: structured diagnostics and runtime traps; console-only, 73.8 MB lazy download.
+8. **Rust via `@live-codes/wasm-rustc` + WASI shim** — done: MIT toolchain with in-house Miri runner; console-only, pure Rust + `std` only, panic tail cleaned.
 9. **C# and Dart** — deferred: current packages are browser-only (Blazor host; Web Worker plus iframe/document).
 10. **Ruby and PHP** — not planned for now. System-runtime adapters were dropped when EasyLog moved to package-only runtimes, and PHP's WASM runtime is GPL-2.0-or-later.
 
@@ -216,7 +216,7 @@ Small programs with loops and captured stdout were used. Times are single-run ob
 
 - `@live-codes/java-wasm` bundles OpenJDK 25 `javac` and the TeaVM AOT compiler in one 7.8 MB package. It compiles source to class files, turns them into WasmGC with TeaVM, and runs the result in a worker. In headless Chrome, a first program initialized in 333 ms, compiled in 81 ms, generated in 602 ms, and ran in under 1 ms; the next run took 429 ms total, and a syntax error returned in 5 ms.
 - This is a major change from the old picture: there is now a real, usable client-side Java toolchain with a small package. The class library is TeaVM's Java 21 subset (not a full JDK), and source level is Java 25. That is enough for scratchpads, collections, generics, and console programs, but not reflection-heavy or full-enterprise Java.
-- **Node shim (verified later):** the package is a browser IIFE built around `document`, `Blob`, and a Web `Worker`. Evaluating `dist/worker-java.js` in Node with `self = globalThis`, `self.location`, `self.postMessage`, `self.onmessage`, and a `fetch` wrapper that serves local files works: init took 367 ms, a valid compile+run took 788 ms (`Hello 42`), and a syntax error took 6 ms with structured `javac` diagnostics. The worker expects `baseUrl` to point at `dist/teavm/`, sends `{cmd:"init", baseUrl, persistFiles:false}` then `{cmd:"run", source, input, mainClass}`, and always writes `Main.java`, so a `public class` must be named `Main`. This is the recommended next adapter but is not wired into EasyLog yet.
+- **Node shim (verified later):** the package is a browser IIFE built around `document`, `Blob`, and a Web `Worker`. Evaluating `dist/worker-java.js` in Node with `self = globalThis`, `self.location`, `self.postMessage`, `self.onmessage`, and a `fetch` wrapper that serves local files works: init took 367 ms, a valid compile+run took 788 ms (`Hello 42`), and a syntax error took 6 ms with structured `javac` diagnostics. The worker expects `baseUrl` to point at `dist/teavm/`, sends `{cmd:"init", baseUrl, persistFiles:false}` then `{cmd:"run", source, input, mainClass}`, and always writes `Main.java`, so a `public class` must be named `Main`. It is now wired into EasyLog's package runtime worker (console-only).
 - `@browserrun/java` contains the raw compiler assets from the same engine family with no runner; `@live-codes/java-wasm` is the better starting point. Later alternatives tested: `@project516/java-web@0.1.3` genuinely runs `javac` + a JVM under Node 24, but is AGPL-3.0-only, 143 MB unpacked, and requires Node >=23.6; `@tracecode/tracejvm@0.4.1` is AGPL-3.0-only, 52.9 MB unpacked, depends on `effect` and `tar-stream`, and expects a browser-style static origin. `doppiojvm` is from 2016 and too slow.
 - **Console-only**, and stdout/stderr arrive as plain strings. Java error strings look like `Main.java:1: ';' expected` and can be parsed into diagnostics. For line attribution, a stack-trace-aware `PrintStream` or source preprocessor is needed; start with best-effort output placement.
 - License: Apache-2.0 package, OpenJDK `javac` under GPLv2 with Classpath Exception, TeaVM under Apache-2.0. Third-party notices ship in the package.
@@ -237,7 +237,7 @@ Small programs with loops and captured stdout were used. Times are single-run ob
 - No maintained npm/WASM package was found that compiles or interprets real Go in-process on Node. Guesses like `yaegi`, `tinygo`, `go-interpreter`, and `miri` are not npm runtime packages; some are native toolchains or unrelated names.
 - `@live-codes/go2js` 0.5.3 is GopherJS: Go compiled to JavaScript and run with `eval` in the browser. It is 65 MB, last published in 2024, has browser globals baked into its usage, and is not a WASM or Node runtime. It is not recommended as an EasyLog runtime.
 - **Practical answer at original audit time:** do not advertise Go support yet. System-runtime adapters were dropped when EasyLog moved to package-only runtimes.
-- **Follow-up (2026-12-27):** `@browserrun/go@0.1.0` (Yaegi v0.16.1 compiled to `wasip1/wasm`) runs in Node through `@bjorn3/browser_wasi_shim` with a small in-house runner. See the Go section of the Six-language follow-up above for timings, diagnostics, and interpreter limits. It is verified but not yet wired into EasyLog.
+- **Follow-up (2026-12-27):** `@browserrun/go@0.1.0` (Yaegi v0.16.1 compiled to `wasip1/wasm`) runs in Node through `@bjorn3/browser_wasi_shim` with a small in-house runner. See the Go section of the Six-language follow-up above for timings, diagnostics, and interpreter limits. It runs in EasyLog's package runtime worker.
 
 ### Ruby and PHP — possible, with tradeoffs
 
@@ -281,7 +281,7 @@ Also note there is no single cross-language runtime to adopt: each package has i
 2. **Capabilities on the adapter.** Add things like `runtime: "node-vm" | "wasm-worker"`, `valueProbes: boolean`, `compileStep: boolean`, `downloadBytes?: number`. Hide or explain disabled features instead of pretending they work.
 3. **Lazy, shared asset cache.** Do not ship Pyodide, Clang, Java, or Rust toolchains in the VSIX or Zed WASM. Download pinned npm tarballs (or mirrored release assets) on first use into a cache shared by both editors, for example `~/.easylog/runtimes/<name>/<version>/`. Pin versions and verify SHA-256/SRI; use a single-flight lock and atomic rename; re-check before each run.
 4. **Download UX and offline mode.** First use of a language should say what is being downloaded and how large it is (in the EasyLog output channel and, where possible, a notification). If the download fails, keep other languages working and show a clear error. A future setting can disable runtime downloads for offline or locked-down machines.
-5. **New timeouts.** Compilation and asset download do not count against `timeoutMs` or `syncTimeoutMs`. `timeoutMs` is enforced inside Python's async loop; downloads use a 120-second per-package limit, and blocking code in every package runtime trips `syncTimeoutMs`.
+5. **New timeouts.** Compilation and asset download do not count against `timeoutMs` or `syncTimeoutMs`. `timeoutMs` is enforced inside Python's async loop; downloads use a 10-minute per-package limit, and blocking code in every package runtime trips `syncTimeoutMs`.
 6. **Sandboxing.** WASM isolates memory, but the shipped Pyodide runtime mounts the document folder and workspace read-write via NODEFS so local Python imports work. That is intentional and means WASM isolation should not be treated as a file-access security boundary. JS/TS keep the Node VM with project access.
 7. **Zed policy caveat unchanged.** Lazy-downloading runtime assets moves in the direction Zed's registry guidance prefers, but the current extension still embeds its server bundles in WASM via `include_bytes!`. That separate registry issue remains; see [docs/PUBLISHING.md](PUBLISHING.md#step-0--check-zeds-publishing-prerequisites-important).
 
@@ -290,7 +290,7 @@ Also note there is no single cross-language runtime to adopt: each package has i
 - **Pyodide Python:** on a machine with no system Python, `.py` files show captured output, errors, top-level `await`, and value probes; local module imports and relative reads work through NODEFS; a missing/corrupt download shows an actionable message.
 - **Lua (wasmoon):** loop and branch output matches Lua 5.4 semantics; syntax/runtime errors carry line numbers; a `print` in a loop merges on its call line and the dialog lists all iterations.
 - **C / C++ (Clang WASM):** a compile error becomes a diagnostic with a useful range and message; valid programs show stdout/stderr; a stuck program is terminated by the watchdog; a cold first run reports download progress; nothing is downloaded until a C/C++ file is opened and enabled.
-- **Java (when added):** equivalent to C/C++, with real `javac` diagnostics and TeaVM runtime errors; the Node worker shim runs with no browser globals.
+- **Java:** equivalent to C/C++ console output, with real `javac` diagnostics and TeaVM runtime errors; the worker shim runs with no browser globals.
 - **All:** `showValues` is clearly supported or unavailable per runtime; new settings, runtime docs, and third-party license notices are included; tests run without network by using a pre-populated cache fixture and skip cleanly when it is absent.
 
 ## Reproducing the checks
