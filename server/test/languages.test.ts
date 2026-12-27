@@ -27,11 +27,14 @@ import {
 } from "../../shared/languages";
 import { mergeLanguage } from "../../shared/dialog";
 import {
+  BashLanguageAdapter,
   CLanguageAdapter,
   GoLanguageAdapter,
   JavaLanguageAdapter,
   JavaScriptLanguageAdapter,
+  KotlinLanguageAdapter,
   LuaLanguageAdapter,
+  PhpLanguageAdapter,
   PythonLanguageAdapter,
   RustLanguageAdapter,
   SwiftLanguageAdapter,
@@ -162,7 +165,7 @@ function diagnosticTexts(notifications: Array<{ method: string; params: any }>):
 
 test("shared language catalog drives document paths and editor language lists", () => {
   const ids = supportedLanguageIds();
-  for (const id of ["javascript", "javascriptreact", "typescript", "typescriptreact", "python", "lua", "c", "cpp", "java", "go", "swift", "rust"]) {
+  for (const id of ["javascript", "javascriptreact", "typescript", "typescriptreact", "python", "lua", "shellscript", "php", "c", "cpp", "java", "kotlin", "go", "swift", "rust"]) {
     assert.ok(ids.includes(id), `catalog includes ${id}`);
   }
   assert.equal(isSupportedLanguageId("python"), true);
@@ -189,6 +192,15 @@ test("shared language catalog drives document paths and editor language lists", 
   assert.equal(languageExtension("c"), ".c");
   assert.equal(languageExtension("cpp"), ".cpp");
 
+  assert.equal(descriptorForFilename("scripts/deploy.sh")?.id, "bash");
+  assert.equal(descriptorForFilename("scripts/deploy.bash")?.id, "bash");
+  assert.equal(descriptorForLanguageId("shellscript")?.id, "bash");
+  assert.equal(descriptorForFilename("src/index.php")?.id, "php");
+  assert.equal(descriptorForFilename("src/Main.kt")?.id, "kotlin");
+  assert.equal(languageExtension("shellscript"), ".sh");
+  assert.equal(languageExtension("php"), ".php");
+  assert.equal(languageExtension("kotlin"), ".kt");
+
   assert.equal(descriptorForFilename("src/Main.java")?.id, "java");
   assert.equal(descriptorForFilename("cmd/server/main.go")?.id, "go");
   assert.equal(descriptorForFilename("Sources/App.swift")?.id, "swift");
@@ -200,7 +212,7 @@ test("shared language catalog drives document paths and editor language lists", 
 
   assert.equal(
     supportedLanguageDisplayList(),
-    "JavaScript, TypeScript, Python, Lua, C, C++, Java, Go, Swift, or Rust",
+    "JavaScript, TypeScript, Python, Lua, Bash, PHP, C, C++, Java, Kotlin, Go, Swift, or Rust",
   );
 });
 
@@ -245,21 +257,27 @@ test("default registry injects every built-in language adapter", () => {
   const registry = createDefaultLanguageRegistry();
   assert.deepEqual(
     registry.all().map((adapter) => adapter.id),
-    ["javascript", "python", "lua", "c", "cpp", "java", "go", "swift", "rust"],
+    ["javascript", "python", "lua", "bash", "php", "c", "cpp", "java", "kotlin", "go", "swift", "rust"],
   );
   assert.ok(registry.forLanguageId("python") instanceof PythonLanguageAdapter);
   assert.ok(registry.forLanguageId("typescript") instanceof JavaScriptLanguageAdapter);
   assert.ok(registry.forLanguageId("lua") instanceof LuaLanguageAdapter);
+  assert.ok(registry.forLanguageId("shellscript") instanceof BashLanguageAdapter);
+  assert.ok(registry.forLanguageId("php") instanceof PhpLanguageAdapter);
   assert.ok(registry.forLanguageId("c") instanceof CLanguageAdapter);
   assert.ok(registry.forLanguageId("cpp") instanceof CLanguageAdapter);
   assert.ok(registry.forLanguageId("java") instanceof JavaLanguageAdapter);
+  assert.ok(registry.forLanguageId("kotlin") instanceof KotlinLanguageAdapter);
   assert.ok(registry.forLanguageId("go") instanceof GoLanguageAdapter);
   assert.ok(registry.forLanguageId("swift") instanceof SwiftLanguageAdapter);
   assert.ok(registry.forLanguageId("rust") instanceof RustLanguageAdapter);
   assert.equal(registry.forDocument("plaintext", "/p/main.c")?.id, "c");
   assert.equal(registry.forDocument("plaintext", "/p/main.cpp")?.id, "cpp");
   assert.equal(registry.forDocument("plaintext", "/p/data.lua")?.id, "lua");
+  assert.equal(registry.forDocument("plaintext", "/p/deploy.sh")?.id, "bash");
+  assert.equal(registry.forDocument("plaintext", "/p/index.php")?.id, "php");
   assert.equal(registry.forDocument("plaintext", "/p/Main.java")?.id, "java");
+  assert.equal(registry.forDocument("plaintext", "/p/Main.kt")?.id, "kotlin");
   assert.equal(registry.forDocument("plaintext", "/p/main.go")?.id, "go");
   assert.equal(registry.forDocument("plaintext", "/p/main.swift")?.id, "swift");
   assert.equal(registry.forDocument("plaintext", "/p/main.rs")?.id, "rust");
@@ -303,7 +321,10 @@ test("language adapters own their skip rules and runner protocol messages", () =
   );
 
   for (const Adapter of [
+    BashLanguageAdapter,
+    PhpLanguageAdapter,
     JavaLanguageAdapter,
+    KotlinLanguageAdapter,
     GoLanguageAdapter,
     SwiftLanguageAdapter,
     RustLanguageAdapter,

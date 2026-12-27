@@ -1,10 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
+import { bashEvents } from "../src/bash-output";
 import { goEvents, hasMain } from "../src/go-output";
 import { javaEvents } from "../src/java-output";
+import { hasMain as kotlinHasMain, kotlinEvents } from "../src/kotlin-output";
+import { phpEvents } from "../src/php-output";
 import { rustEvents } from "../src/rust-output";
 import { swiftEvents, swiftTrapEvents } from "../src/swift-output";
+import { preparePhpSource } from "../src/worker/php-backend";
 import type { RunnerEvent } from "../src/event-limiter";
 
 function summary(events: RunnerEvent[]): Array<[string, number, string]> {
@@ -236,4 +240,222 @@ test("Rust: rustc diagnostics, panic extraction, wrapped snippets, and stderr ex
   const exit = rustEvents({ stderr: "warn from rust\n", exitCode: 3 });
   assert.deepEqual(summary(exit), [["error", 0, "warn from rust"]]);
   assert.match(exit[0].text, /Program finished with exit code 3/);
+});
+
+test("Bash: stdout logs, line-prefixed stderr errors, parse errors, and exit status", () => {
+  assert.deepEqual(
+    summary(bashEvents({ stdout: "hello Ada\n", stderr: "err\n", exitCode: 3, source: 'echo "hello $name"\necho "err" >&2\n' })),
+    [
+      ["log", 0, "hello Ada"],
+      ["error", 0, "err"],
+    ],
+  );
+
+  const unbound = bashEvents({
+    stdout: "before\n",
+    stderr: "bash: line 3: NOPE: unbound variable\n",
+    exitCode: 1,
+    source: 'set -u\necho "before"\necho $NOPE\n',
+  });
+  assert.deepEqual(summary(unbound), [
+    ["log", 0, "before"],
+    ["error", 2, "NOPE: unbound variable"],
+  ]);
+  assert.equal(unbound[1].text, "bash: line 3: NOPE: unbound variable");
+
+  const grouped = bashEvents({
+    stdout: "",
+    stderr: "bash: line 4: syntax error near unexpected token `}'\nbash: line 4: `}'\n",
+    exitCode: 2,
+    source: "foo() {\n  echo hi\n}\n}\n",
+  });
+  assert.deepEqual(summary(grouped), [["error", 3, "syntax error near unexpected token `}'"]]);
+  assert.match(grouped[0].text, /`}'/);
+
+  const parse = bashEvents({
+    stdout: "",
+    stderr: "",
+    exitCode: null,
+    error: "parse error at line 3, column 6: syntax error near unexpected token `then'",
+    source: "f() {\n  echo a\n  if then\n}\n",
+  });
+  assert.deepEqual(summary(parse), [["error", 2, "syntax error near unexpected token `then'"]]);
+  assert.equal(parse[0].column, 5);
+  assert.equal(parse[0].text, "parse error at line 3, column 6: syntax error near unexpected token `then'");
+
+  const eof = bashEvents({
+    error: "parse error at line 3, column 1: syntax error: unexpected end of file",
+    source: "if true; then\n  echo hi\n",
+  });
+  assert.deepEqual(summary(eof), [["error", 1, "syntax error: unexpected end of file"]]);
+
+  const setE = bashEvents({
+    stdout: "before\n",
+    stderr: "",
+    exitCode: 1,
+    source: "set -e\necho before\nfalse\necho after\n",
+  });
+  assert.deepEqual(summary(setE), [
+    ["log", 0, "before"],
+    ["error", 0, "Program exited with code 1"],
+  ]);
+  assert.match(setE[1].text, /exit code 1/);
+
+  const limit = bashEvents({
+    stdout: "",
+    stderr: "",
+    exitCode: null,
+    error: "resource limit exceeded: execution timeout (500ms)",
+    source: "sleep 10\n",
+  });
+  assert.deepEqual(summary(limit), [["error", 0, "resource limit exceeded: execution timeout (500ms)"]]);
+});
+
+test("PHP: inline diagnostics map to lines, fatal traces are grouped, and stderr is an error", () => {
+  assert.deepEqual(summary(phpEvents({ output: "prices: 12, 18, 7\ntotal: 37\n", stderr: "", exitCode: 0 })), [
+    ["log", 0, "prices: 12, 18, 7"],
+    ["log", 0, "total: 37"],
+  ]);
+
+  const warning = phpEvents({
+    output: "one\n\nWarning: Undefined variable $nope in php-wasm run script on line 3\ntwo\n",
+    stderr: "",
+    exitCode: 0,
+  });
+  assert.deepEqual(summary(warning), [
+    ["log", 0, "one"],
+    ["error", 2, "Warning: Undefined variable $nope in php-wasm run script on line 3"],
+    ["log", 0, "two"],
+  ]);
+
+  const fatal = phpEvents({
+    output: [
+      "before",
+      "",
+      "Fatal error: Uncaught RuntimeException: kaboom in php-wasm run script:3",
+      "Stack trace:",
+      "#0 php-wasm run script(4): boom()",
+      "#1 {main}",
+      "  thrown in php-wasm run script on line 3",
+      "",
+    ].join("\n"),
+    stderr: "",
+    exitCode: 2,
+  });
+  assert.deepEqual(summary(fatal), [
+    ["log", 0, "before"],
+    ["error", 2, "Fatal error: Uncaught RuntimeException: kaboom in php-wasm run script:3"],
+  ]);
+  assert.match(fatal[1].text, /#0 php-wasm run script\(4\): boom\(\)/);
+  assert.match(fatal[1].text, /thrown in php-wasm run script on line 3/);
+
+  const parse = phpEvents({
+    output: 'Parse error: syntax error, unexpected token ";" in php-wasm run script on line 3\n',
+    stderr: "",
+    exitCode: 2,
+  });
+  assert.deepEqual(summary(parse), [
+    ["error", 2, 'Parse error: syntax error, unexpected token ";" in php-wasm run script on line 3'],
+  ]);
+
+  const userWarning = phpEvents({ output: "Warning: this is my own line\n", stderr: "", exitCode: 0 });
+  assert.deepEqual(summary(userWarning), [["log", 0, "Warning: this is my own line"]]);
+
+  const stderr = phpEvents({ output: "out\n", stderr: "err from php://stderr\n", exitCode: 0 });
+  assert.deepEqual(summary(stderr), [
+    ["log", 0, "out"],
+    ["error", 0, "err from php://stderr"],
+  ]);
+
+  const statusOnly = phpEvents({ output: "", stderr: "", exitCode: 2 });
+  assert.deepEqual(summary(statusOnly), [["error", 0, "Program exited with code 2"]]);
+
+  const exitZero = phpEvents({ output: "bye\n", stderr: "", exitCode: 0 });
+  assert.deepEqual(summary(exitZero), [["log", 0, "bye"]]);
+});
+
+test("PHP: preparePhpSource adds an opening tag only when the snippet has none", () => {
+  assert.equal(preparePhpSource("echo 1;"), "<?php echo 1;");
+  assert.equal(preparePhpSource("<?php\necho 1;"), "<?php\necho 1;");
+  assert.equal(preparePhpSource("<?= $x ?>"), "<?= $x ?>");
+  assert.equal(preparePhpSource("\uFEFFecho 1;"), "<?php echo 1;");
+  assert.equal(preparePhpSource("<h1>Hi</h1><?php echo 1;"), "<h1>Hi</h1><?php echo 1;");
+});
+
+test("Kotlin: compile diagnostics, runtime exception extraction, timeouts, and missing main", () => {
+  assert.deepEqual(
+    summary(kotlinEvents({ stdout: "sum = 26\n", stderr: "", errors: [], exitCode: 0 })),
+    [["log", 0, "sum = 26"]],
+  );
+
+  const compile = kotlinEvents({
+    stdout: "",
+    stderr: "",
+    exitCode: null,
+    errors: [
+      "Main.kt:2:16: error: Initializer type mismatch: expected 'Int', actual 'String'.",
+      "Main.kt:4:13: error: Unresolved reference 'unknownName'.",
+    ],
+  });
+  assert.deepEqual(summary(compile), [
+    ["error", 1, "error: Initializer type mismatch: expected 'Int', actual 'String'."],
+    ["error", 3, "error: Unresolved reference 'unknownName'."],
+  ]);
+  assert.equal(compile[0].column, 15);
+  assert.equal(compile[0].text, "Main.kt:2:16: error: Initializer type mismatch: expected 'Int', actual 'String'.");
+
+  const genericCompile = kotlinEvents({ errors: ["Compilation failed."], exitCode: null });
+  assert.deepEqual(summary(genericCompile), [["error", 0, "Compilation failed."]]);
+
+  const runtime = kotlinEvents({
+    stdout: "before\n",
+    stderr: [
+      "kotlin.IndexOutOfBoundsException: index: 5, size: 1",
+      "    at kotlin.createJsError (file:///tmp/kotlin-wasm-run-abc/main.import-object.mjs:40:50)",
+      "    at <main>.main (wasm://wasm/<main>-0003b97e:wasm-function[268]:0x6e08)",
+      "",
+    ].join("\n"),
+    errors: [
+      [
+        "kotlin.IndexOutOfBoundsException: index: 5, size: 1",
+        "    at kotlin.createJsError (file:///tmp/kotlin-wasm-run-abc/main.import-object.mjs:40:50)",
+        "    at <main>.main (wasm://wasm/<main>-0003b97e:wasm-function[268]:0x6e08)",
+      ].join("\n"),
+    ],
+    exitCode: 1,
+  });
+  assert.deepEqual(summary(runtime), [
+    ["log", 0, "before"],
+    ["error", 0, "kotlin.IndexOutOfBoundsException: index: 5, size: 1"],
+  ]);
+  assert.equal(runtime[1].text, "kotlin.IndexOutOfBoundsException: index: 5, size: 1");
+  assert.doesNotMatch(runtime[1].text, /wasm:\/\/|kotlin-wasm-run|createJsError/);
+
+  const withStderr = kotlinEvents({
+    stdout: "",
+    stderr: "user-err\nkotlin.IllegalStateException: boom\n    at <main>.main (wasm://wasm/x)\n",
+    errors: ["kotlin.IllegalStateException: boom\n    at <main>.main (wasm://wasm/x)"],
+    exitCode: 1,
+  });
+  assert.deepEqual(summary(withStderr), [
+    ["error", 0, "user-err"],
+    ["error", 0, "kotlin.IllegalStateException: boom"],
+  ]);
+
+  const timeout = kotlinEvents({
+    stdout: "start\n",
+    stderr: "Program did not finish within 5 s.\n",
+    errors: ["Program did not finish within 5 s."],
+    exitCode: 1,
+  });
+  assert.deepEqual(summary(timeout), [
+    ["log", 0, "start"],
+    ["error", 0, "Program did not finish within 5 s."],
+  ]);
+
+  const noMain = kotlinEvents({ stdout: "", stderr: "", errors: [], exitCode: 0, source: 'fun greet() { println("hi") }\n' });
+  assert.deepEqual(summary(noMain), [["error", 0, "Kotlin programs need a fun main() entry point"]]);
+  assert.equal(kotlinHasMain("fun main() {}\n"), true);
+  assert.equal(kotlinHasMain("fun main(args: Array<String>) {}\n"), true);
+  assert.equal(kotlinHasMain("fun greet() {}\n"), false);
 });

@@ -7,7 +7,10 @@ import type { TestContext } from "node:test";
 import { LspClient, makeProject, runtimeCached } from "./helpers";
 import type { LspDiagnostic } from "./helpers";
 
+const canRunBash = runtimeCached("bash");
+const canRunPhp = runtimeCached("php");
 const canRunJava = runtimeCached("java");
+const canRunKotlin = runtimeCached("kotlin");
 const canRunGo = runtimeCached("go");
 const canRunSwift = runtimeCached("swift");
 const canRunRust = runtimeCached("rust");
@@ -35,6 +38,11 @@ function preview(diag: LspDiagnostic): string {
 
 function hasOutput(diags: LspDiagnostic[], text: string): boolean {
   return diags.some((diag) => diag.severity === 4 && preview(diag).includes(text));
+}
+
+/** True when a log on line 0 was merged into a same-line error diagnostic. */
+function hasMergedText(diags: LspDiagnostic[], text: string): boolean {
+  return diags.some((diag) => String(diag.message).includes(text));
 }
 
 function errors(diags: LspDiagnostic[]): LspDiagnostic[] {
@@ -292,4 +300,240 @@ test("runs Rust: output, rustc diagnostics, panic extraction, and snippets", { s
     timeoutMs: 30_000,
   });
   assert.equal(errors(snippet.diagnostics).length, 0);
+});
+
+test("runs Bash: stdout, line-prefixed runtime errors, exit status, and parse errors", { skip: !canRunBash }, async (t) => {
+  const { client, project } = await withClient(t);
+  const file = path.join(project, "demo.sh");
+  const uri = client.didOpen(
+    file,
+    [
+      "prices=(12 18 7)",
+      "total=0",
+      'for price in "${prices[@]}"; do',
+      "  total=$((total + price))",
+      "done",
+      'echo "total = $total"',
+      "greet() {",
+      '  echo "hello, $1!"',
+      "}",
+      'greet "Ada"',
+      "",
+    ].join("\n"),
+  );
+
+  const ok = await client.waitForDiagnostics(
+    uri,
+    (diags) => hasOutput(diags, "total = 37") && hasOutput(diags, "hello, Ada!"),
+    { timeoutMs: 30_000 },
+  );
+  assert.equal(errors(ok.diagnostics).length, 0);
+
+  client.didChange(
+    uri,
+    ["set -u", 'echo "before"', 'echo "value=$MISSING"', 'echo "after"', ""].join("\n"),
+    2,
+  );
+  const unbound = await client.waitForDiagnostics(
+    uri,
+    (diags) => errors(diags).some((diag) => diag.range.start.line === 2),
+    { minVersion: 2, afterSeq: ok.seq, timeoutMs: 30_000 },
+  );
+  assert.match(preview(errors(unbound.diagnostics)[0]), /MISSING: unbound variable/);
+  assert.ok(hasOutput(unbound.diagnostics, "before"));
+  assert.equal(hasOutput(unbound.diagnostics, "after"), false);
+
+  client.didChange(uri, ["set -e", 'echo "before"', "false", 'echo "after"', ""].join("\n"), 3);
+  const exit = await client.waitForDiagnostics(
+    uri,
+    (diags) => errors(diags).some((diag) => /Program exited with code 1/.test(diag.message)),
+    { minVersion: 3, afterSeq: unbound.seq, timeoutMs: 30_000 },
+  );
+  assert.equal(errors(exit.diagnostics)[0].range.start.line, 0);
+  assert.ok(hasMergedText(exit.diagnostics, "before"));
+  assert.equal(hasMergedText(exit.diagnostics, "after"), false);
+
+  client.didChange(uri, ["if true; then", '  echo "oops"', ""].join("\n"), 4);
+  const parse = await client.waitForDiagnostics(
+    uri,
+    (diags) => errors(diags).some((diag) => /unexpected end of file/.test(preview(diag))),
+    { minVersion: 4, afterSeq: exit.seq, timeoutMs: 30_000 },
+  );
+  const parseDiag = errors(parse.diagnostics)[0];
+  assert.equal(parseDiag.range.start.line, 1, "EOF error is clamped to the last source line");
+  assert.match(parseDiag.message, /parse error at line 3/);
+});
+
+test("runs PHP: output, optional opening tag, inline diagnostics, stderr, and redeclaration reset", { skip: !canRunPhp }, async (t) => {
+  const { client, project } = await withClient(t);
+  const file = path.join(project, "demo.php");
+  const uri = client.didOpen(
+    file,
+    [
+      "$prices = [12, 18, 7];",
+      "$total = array_sum($prices);",
+      'echo "prices: " . implode(", ", $prices) . "\\n";',
+      'echo "total: $total\\n";',
+      "",
+    ].join("\n"),
+  );
+
+  const ok = await client.waitForDiagnostics(
+    uri,
+    (diags) => hasOutput(diags, "prices: 12, 18, 7") && hasOutput(diags, "total: 37"),
+    { timeoutMs: 30_000 },
+  );
+  assert.equal(errors(ok.diagnostics).length, 0, "snippets without <?php run as PHP");
+
+  client.didChange(
+    uri,
+    ["<?php", 'echo "one\\n";', "echo $missing;", 'echo "two\\n";', ""].join("\n"),
+    2,
+  );
+  const warning = await client.waitForDiagnostics(
+    uri,
+    (diags) => errors(diags).some((diag) => /Warning: Undefined variable \$missing/.test(preview(diag))),
+    { minVersion: 2, afterSeq: ok.seq, timeoutMs: 30_000 },
+  );
+  const warningDiag = errors(warning.diagnostics)[0];
+  assert.equal(warningDiag.range.start.line, 2);
+  assert.ok(hasOutput(warning.diagnostics, "one"));
+  assert.ok(hasOutput(warning.diagnostics, "two"));
+
+  client.didChange(
+    uri,
+    ["<?php", 'echo "before\\n";', 'throw new RuntimeException("kaboom");', ""].join("\n"),
+    3,
+  );
+  const fatal = await client.waitForDiagnostics(
+    uri,
+    (diags) => errors(diags).some((diag) => /^Fatal error: Uncaught RuntimeException: kaboom/.test(preview(diag))),
+    { minVersion: 3, afterSeq: warning.seq, timeoutMs: 30_000 },
+  );
+  const fatalDiag = errors(fatal.diagnostics)[0];
+  assert.equal(fatalDiag.range.start.line, 2);
+  assert.match(fatalDiag.message, /#0 \{main\}/);
+  assert.ok(hasOutput(fatal.diagnostics, "before"));
+
+  client.didChange(
+    uri,
+    ["<?php", 'echo "ok\\n";', "echo ;", ""].join("\n"),
+    4,
+  );
+  const parse = await client.waitForDiagnostics(
+    uri,
+    (diags) => errors(diags).some((diag) => /^Parse error: syntax error/.test(preview(diag))),
+    { minVersion: 4, afterSeq: fatal.seq, timeoutMs: 30_000 },
+  );
+  assert.equal(errors(parse.diagnostics)[0].range.start.line, 2);
+
+  client.didChange(
+    uri,
+    [
+      "<?php",
+      "function greet() { return \"hi\"; }",
+      'echo greet(), "\\n";',
+      'file_put_contents("php://stderr", "note\\n");',
+      "",
+    ].join("\n"),
+    5,
+  );
+  const stderr = await client.waitForDiagnostics(
+    uri,
+    (diags) => hasMergedText(diags, "hi") && errors(diags).some((diag) => preview(diag).startsWith("note")),
+    { minVersion: 5, afterSeq: parse.seq, timeoutMs: 30_000 },
+  );
+  const stderrDiag = errors(stderr.diagnostics)[0];
+  assert.equal(stderrDiag.range.start.line, 0);
+  assert.ok(hasMergedText(stderr.diagnostics, "hi"));
+
+  client.didChange(
+    uri,
+    [
+      "<?php",
+      "function greet() { return \"hello\"; }",
+      'echo greet(), "\\n";',
+      "",
+    ].join("\n"),
+    6,
+  );
+  const redeclared = await client.waitForDiagnostics(
+    uri,
+    (diags) => hasOutput(diags, "hello"),
+    { minVersion: 6, afterSeq: stderr.seq, timeoutMs: 30_000 },
+  );
+  assert.equal(errors(redeclared.diagnostics).length, 0, "each run resets PHP request state");
+});
+
+test("runs Kotlin: output, compile diagnostics, runtime exceptions, and missing main", { skip: !canRunKotlin }, async (t) => {
+  const { client, project } = await withClient(t);
+  const file = path.join(project, "Main.kt");
+  const uri = client.didOpen(
+    file,
+    [
+      "fun main() {",
+      "    val numbers = listOf(3, 5, 7)",
+      "    val total = numbers.sum()",
+      '    println("sum = $total")',
+      "}",
+      "",
+    ].join("\n"),
+  );
+
+  const ok = await client.waitForDiagnostics(uri, (diags) => hasOutput(diags, "sum = 15"), {
+    timeoutMs: 60_000,
+  });
+  assert.equal(errors(ok.diagnostics).length, 0);
+
+  client.didChange(
+    uri,
+    [
+      "fun main() {",
+      '    val value: Int = "not a number"',
+      "    println(unknownName)",
+      "}",
+      "",
+    ].join("\n"),
+    2,
+  );
+  const compileError = await client.waitForDiagnostics(
+    uri,
+    (diags) =>
+      errors(diags).some((diag) => diag.range.start.line === 1 && /^error: Initializer type mismatch/.test(preview(diag))) &&
+      errors(diags).some((diag) => diag.range.start.line === 2 && /^error: Unresolved reference 'unknownName'/.test(preview(diag))),
+    { minVersion: 2, afterSeq: ok.seq, timeoutMs: 60_000 },
+  );
+  for (const diag of errors(compileError.diagnostics)) {
+    assert.match(diag.message, /Main\.kt:\d+:\d+: error: /);
+  }
+
+  client.didChange(
+    uri,
+    [
+      "fun main() {",
+      '    println("before")',
+      "    val values = listOf(1)",
+      "    println(values[5])",
+      "}",
+      "",
+    ].join("\n"),
+    3,
+  );
+  const runtimeError = await client.waitForDiagnostics(
+    uri,
+    (diags) => errors(diags).some((diag) => /^kotlin\.IndexOutOfBoundsException: index: 5, size: 1\b/.test(preview(diag))),
+    { minVersion: 3, afterSeq: compileError.seq, timeoutMs: 60_000 },
+  );
+  const runtimeDiag = errors(runtimeError.diagnostics)[0];
+  assert.equal(runtimeDiag.range.start.line, 0);
+  assert.ok(hasMergedText(runtimeError.diagnostics, "before"));
+  assert.doesNotMatch(runtimeDiag.message, /wasm:\/\/|kotlin-wasm-run|createJsError/);
+
+  client.didChange(uri, ['fun greet() = println("hi")', ""].join("\n"), 4);
+  const noMain = await client.waitForDiagnostics(
+    uri,
+    (diags) => errors(diags).some((diag) => preview(diag) === "Kotlin programs need a fun main() entry point"),
+    { minVersion: 4, afterSeq: runtimeError.seq, timeoutMs: 60_000 },
+  );
+  assert.equal(errors(noMain.diagnostics)[0].range.start.line, 0);
 });

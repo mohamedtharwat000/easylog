@@ -1,8 +1,8 @@
 /**
  * Shared event helpers for console-only package runtimes (Java, Go, Swift,
- * Rust). These languages emit plain stdout/stderr and compiler diagnostics
- * without EasyLog value probes, so the helpers turn text into the same log
- * and error events the instrumented runtimes produce.
+ * Rust, Bash, PHP, Kotlin). These languages emit plain stdout/stderr and
+ * compiler diagnostics without EasyLog value probes, so the helpers turn text
+ * into the same log and error events the instrumented runtimes produce.
  */
 
 import { EventLimiter, singleLinePreview } from "./event-limiter";
@@ -62,6 +62,18 @@ export function logEvents(stdout: unknown, line = 0): RunnerEvent[] {
 
 export function firstNonEmptyLine(text: string): string {
   return text.split("\n").find((line) => line.trim().length > 0) ?? "";
+}
+
+/**
+ * Zero-based index of the last source line, ignoring a trailing newline.
+ * Used to clamp diagnostics that point one line past the end of the file
+ * (for example "unexpected end of file" on an unclosed block).
+ */
+export function lastSourceLine(source: unknown): number {
+  if (typeof source !== "string" || source.length === 0) return 0;
+  const lines = stripAnsi(source).split("\n");
+  if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
+  return Math.max(0, lines.length - 1);
 }
 
 /**

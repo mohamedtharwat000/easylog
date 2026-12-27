@@ -47,6 +47,22 @@ const LUA_LANGUAGE: LanguageDescriptor = Object.freeze({
   languageNames: Object.freeze(["Lua"]),
 });
 
+const BASH_LANGUAGE: LanguageDescriptor = Object.freeze({
+  id: "bash",
+  displayName: "Bash",
+  languageIds: Object.freeze({ shellscript: ".sh" }),
+  extensions: Object.freeze([".sh", ".bash"]),
+  languageNames: Object.freeze(["Bash"]),
+});
+
+const PHP_LANGUAGE: LanguageDescriptor = Object.freeze({
+  id: "php",
+  displayName: "PHP",
+  languageIds: Object.freeze({ php: ".php" }),
+  extensions: Object.freeze([".php"]),
+  languageNames: Object.freeze(["PHP"]),
+});
+
 const C_LANGUAGE: LanguageDescriptor = Object.freeze({
   id: "c",
   displayName: "C",
@@ -69,6 +85,14 @@ const JAVA_LANGUAGE: LanguageDescriptor = Object.freeze({
   languageIds: Object.freeze({ java: ".java" }),
   extensions: Object.freeze([".java"]),
   languageNames: Object.freeze(["Java"]),
+});
+
+const KOTLIN_LANGUAGE: LanguageDescriptor = Object.freeze({
+  id: "kotlin",
+  displayName: "Kotlin",
+  languageIds: Object.freeze({ kotlin: ".kt" }),
+  extensions: Object.freeze([".kt"]),
+  languageNames: Object.freeze(["Kotlin"]),
 });
 
 const GO_LANGUAGE: LanguageDescriptor = Object.freeze({
@@ -99,9 +123,12 @@ export const LANGUAGE_CATALOG: readonly LanguageDescriptor[] = Object.freeze([
   JAVASCRIPT_LANGUAGE,
   PYTHON_LANGUAGE,
   LUA_LANGUAGE,
+  BASH_LANGUAGE,
+  PHP_LANGUAGE,
   C_LANGUAGE,
   CPP_LANGUAGE,
   JAVA_LANGUAGE,
+  KOTLIN_LANGUAGE,
   GO_LANGUAGE,
   SWIFT_LANGUAGE,
   RUST_LANGUAGE,
@@ -163,7 +190,7 @@ export function supportedLanguageDisplayNames(): string[] {
   return names;
 }
 
-/** "JavaScript, TypeScript, Python, Lua, C, C++, Java, Go, Swift, or Rust" */
+/** "JavaScript, TypeScript, Python, Lua, Bash, PHP, C, C++, Java, Kotlin, Go, Swift, or Rust" */
 export function supportedLanguageDisplayList(): string {
   const names = supportedLanguageDisplayNames();
   if (names.length <= 1) return names.join("");

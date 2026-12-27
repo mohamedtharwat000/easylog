@@ -2,7 +2,7 @@
 
 [← Back to README](../README.md)
 
-**Audited:** 2026-12-26 (UTC), against the public npm registry and package tarballs. **Implemented:** 2026-12-27 for Python, Lua, C/C++, Java, Go, Swift, and Rust (see [Implementation status](#implementation-status-2026-12-27)). **Follow-up evaluation:** 2026-12-27 for C#, Dart, Swift, Java, Rust, and Go (see [Six-language follow-up](#six-language-follow-up-c-dart-swift-java-rust-go-2026-12-27)).
+**Audited:** 2026-12-26 (UTC), against the public npm registry and package tarballs. **Implemented:** 2026-12-27 for Python, Lua, C/C++, Java, Go, Swift, Rust, Bash, PHP, and Kotlin (see [Implementation status](#implementation-status-2026-12-27)). **Follow-up evaluations:** 2026-12-27 for C#, Dart, Swift, Java, Rust, and Go (see [Six-language follow-up](#six-language-follow-up-c-dart-swift-java-rust-go-2026-12-27)), and 2026-12-27 for Bash, PHP, Kotlin with a C#/Dart recheck (see [Bash, PHP, Kotlin, and C#/Dart recheck](#bash-php-kotlin-and-cdart-recheck-2026-12-27)).
 
 **Environment:** Node.js 24.18.0 on macOS arm64. Java was checked in headless Google Chrome 159.0.8154.113 during the original audit; the follow-up ran all Node tests directly in Node with a local-file `fetch` shim where a package expects browser fetch. Sizes are npm `unpackedSize` (not the full installed tree with dependencies); download counts are npm weekly downloads at audit time. Timings are single runs on this machine, not benchmarks.
 
@@ -12,32 +12,35 @@ The answer is **yes, more than expected — including real C, C++, Java, and Rus
 
 ## Implementation status (2026-12-27)
 
-EasyLog now ships **package-only runtimes** for every non-JavaScript language: **Python, Lua, C/C++, Java, Go, Swift, and Rust each run from pinned npm/WebAssembly packages**, with no system interpreter or compiler discovery. JavaScript and TypeScript keep the built-in Node.js VM runner. Runtime packages are downloaded on first use, verified with SHA-512 integrity, and cached under `~/.easylog/runtimes/` — never bundled in the extension. This keeps runtime behavior deterministic across machines and editors.
+EasyLog now ships **package-only runtimes** for every non-JavaScript language: **Python, Lua, Bash, PHP, C/C++, Java, Kotlin, Go, Swift, and Rust each run from pinned npm/WebAssembly packages**, with no system interpreter or compiler discovery. JavaScript and TypeScript keep the built-in Node.js VM runner. Runtime packages are downloaded on first use, verified with SHA-512 integrity, and cached under `~/.easylog/runtimes/` — never bundled in the extension. This keeps runtime behavior deterministic across machines and editors.
 
 | Language | Runtime package | Value probes | Status |
 | --- | --- | --- | --- |
 | JavaScript / TypeScript | Node.js VM runner (built in) | yes | shipped earlier |
 | Python | `pyodide@314.0.8` | yes | **implemented (package-only)** |
 | Lua | `wasmoon@1.16.0` | yes | **implemented (package-only)** |
+| Bash | `@everruns/bashkit-wasm@0.25.0` | — (console-only) | **implemented (package-only)** |
+| PHP | `php-wasm@0.2.0` (PHP 8.4; Apache-2.0 elected) | — (console-only) | **implemented (package-only)** |
 | C / C++ | `@live-codes/clang-wasm@0.3.0` | yes (C17/C++17 subset; see README) | **implemented (package-only)** |
 | Java | `@live-codes/java-wasm@0.1.0` (javac + TeaVM) | — (console-only) | **implemented (package-only)** |
+| Kotlin | `@live-codes/kotlin-wasm@0.4.1` (K2 + WasmGC) | — (console-only) | **implemented (package-only; needs Node 24+ host)** |
 | Go | `@browserrun/go@0.1.0` + `@bjorn3/browser_wasi_shim@0.4.2` (Yaegi) | — (console-only) | **implemented (package-only)** |
 | Swift | `@live-codes/swift-wasm@0.1.0` | — (console-only) | **implemented (package-only)** |
 | Rust | `@live-codes/wasm-rustc@0.2.0` + `@bjorn3/browser_wasi_shim@0.4.2` (Miri) | — (console-only) | **implemented (package-only, pure Rust + std)** |
-| C# | `@live-codes/blazor-wasm@0.1.1` (Blazor browser host) | — | deferred: browser-only |
-| Dart | `@live-codes/dart-wasm@0.7.0` (Web Worker + iframe) | — | deferred: browser-only |
-| Ruby, PHP | — | — | out of scope for now |
+| C# | `@live-codes/blazor-wasm@0.1.1` (Blazor browser host) | — | deferred: browser-only (rechecked 2026-12-27) |
+| Dart | `@live-codes/dart-wasm@0.7.0` (Web Worker + iframe) | — | deferred: browser-only (rechecked 2026-12-27) |
+| Ruby | — | — | out of scope for now |
 
 What is implemented:
 
 - **Runtime cache** (`server/src/runtimes/`): pinned tarballs and SRI hashes in `catalog.ts`, single-flight download with checksum verification, tar.gz extraction, `runtime.json` completion marker, atomic rename, and `EASYLOG_RUNTIME_DIR` override.
-- **Runtime worker** (`server/src/worker.ts`, `server/src/worker/`): a forked Node child process (not `worker_threads`) that hosts Pyodide, wasmoon, Clang WASM, Java WASM, Yaegi (Go), Swift WASM, and Miri (Rust). It answers `ping` during loading/compiling only, so a blocking WASM loop trips `syncTimeoutMs` and is killed with `SIGKILL` by the parent. The compile phase uses `@live-codes/clang-wasm`'s low-level toolchain so compilation stays separate from user-code execution.
-- **Package runtimes**: Python runs the embedded runner script in Pyodide; the document folder and workspace are mounted read-write with NODEFS so local imports and relative reads work, top-level `await`/`asyncio` tasks are limited by `timeoutMs`, and blocking code by `syncTimeoutMs`. Lua runs the shared prelude in a fresh wasmoon Lua 5.4 engine per edit. C/C++ compiles the instrumented source and runs it synchronously with Clang WASM and its bundled sysroot. Java evaluates the package's browser worker script behind a minimal `self` + local-file `fetch` shim, compiles each edit as `Main.java` with real `javac`, and runs it via TeaVM; Go runs `yaegi.wasm` per edit in a fresh `@bjorn3/browser_wasi_shim` instance; Swift warms its toolchain during loading and keeps structured diagnostics and runtime traps; Rust decompresses Miri and its sysroot once and runs each edit in a fresh WASI instance (snippets without `fn main` are wrapped). Legacy `EASYLOG_PYTHON`, `EASYLOG_LUA`, `EASYLOG_CC`, and `EASYLOG_CXX` overrides are ignored, and there are no system-runtime transports.
+- **Runtime worker** (`server/src/worker.ts`, `server/src/worker/`): a forked Node child process (not `worker_threads`) that hosts Pyodide, wasmoon, bashkit (Bash), php-wasm (PHP), Clang WASM, Java WASM, kotlin-wasm (Kotlin), Yaegi (Go), Swift WASM, and Miri (Rust). It answers `ping` during loading/compiling only, so a blocking WASM loop trips `syncTimeoutMs` and is killed with `SIGKILL` by the parent. The compile phase uses `@live-codes/clang-wasm`'s low-level toolchain so compilation stays separate from user-code execution.
+- **Package runtimes**: Python runs the embedded runner script in Pyodide; the document folder and workspace are mounted read-write with NODEFS so local imports and relative reads work, top-level `await`/`asyncio` tasks are limited by `timeoutMs`, and blocking code by `syncTimeoutMs`. Lua runs the shared prelude in a fresh wasmoon Lua 5.4 engine per edit. Bash initializes bashkit from its cached Wasm bytes once and runs each edit in a fresh `Bash` instance with a `timeoutMs` deadline. PHP keeps one `PhpNode` (PHP 8.4) per worker, collects output from its `output`/`error` events, adds `<?php ` when a snippet has no opening tag, and calls `refresh()` after each run so functions/classes/globals do not leak. C/C++ compiles the instrumented source and runs it synchronously with Clang WASM and its bundled sysroot. Java evaluates the package's browser worker script behind a minimal `self` + local-file `fetch` shim, compiles each edit as `Main.java` with real `javac`, and runs it via TeaVM; Kotlin keeps one `createCompiler` instance per worker and calls `run(code, "", { fileName: "Main.kt", timeoutMs })` per edit; Go runs `yaegi.wasm` per edit in a fresh `@bjorn3/browser_wasi_shim` instance; Swift warms its toolchain during loading and keeps structured diagnostics and runtime traps; Rust decompresses Miri and its sysroot once and runs each edit in a fresh WASI instance (snippets without `fn main` are wrapped). Legacy `EASYLOG_PYTHON`, `EASYLOG_LUA`, `EASYLOG_CC`, and `EASYLOG_CXX` overrides are ignored, and there are no system-runtime transports.
 - **Value probes in every supported language**: JS/TS (existing), Python (existing AST probes, now under Pyodide), Lua (`local`/assignment/expression probes rendered with a cycle-safe table printer), and C/C++ (initialized declarations, assignments, and `++`/`--`; arrays, char arrays, pointers, and streamable C++ values).
 - **Line-aware C/C++ output**: the instrumenter adds line markers and probes on the same source line, the prelude ends with `#line 1` so compiler diagnostics keep original line numbers, and the output parser maps plain stdout/stderr and exit status to the last executed statement. Injected instrumentation is stripped from diagnostic code frames.
-- **Console-only runtimes wired:** Java, Go, Swift, and Rust run from pinned packages in the existing worker and are console-only (no value probes; stdout/stderr logs attach to line 0, while compile errors, Go panics, and Rust panics map to source lines). `server/src/{java,go,swift,rust}-output.ts` parse their diagnostics and panic/trap output, and `server/src/worker/file-fetch.ts` serves package assets to the Java and Swift worker scripts. C# and Dart packages currently require a browser DOM (Blazor host; Web Worker plus iframe/document), so they remain deferred. Ruby and PHP remain out of scope.
+- **Console-only runtimes wired:** Bash, PHP, Java, Kotlin, Go, Swift, and Rust run from pinned packages in the existing worker and are console-only (no value probes). Program output attaches to line 0, while diagnostics that carry a source location map to it: Bash `bash: line N:` messages and parse errors, PHP inline warnings/parse/fatal errors, Kotlin compile diagnostics, Go panics, and Rust panics. `server/src/{bash,php,java,kotlin,go,swift,rust}-output.ts` parse their diagnostics and runtime output, and `server/src/worker/file-fetch.ts` serves package assets to the Java and Swift worker scripts. C# and Dart packages still require a browser DOM (Blazor host; Web Worker plus iframe/document), so they remain deferred; Ruby remains out of scope.
 
-The rest of this document preserves the original audit, with updates in the [Six-language follow-up](#six-language-follow-up-c-dart-swift-java-rust-go-2026-12-27) and the verdict table below. Statements such as "console-only" describe what the packages offered at audit time, not the shipped feature set.
+The rest of this document preserves the original audit, with updates in the [Six-language follow-up](#six-language-follow-up-c-dart-swift-java-rust-go-2026-12-27), the [Bash, PHP, Kotlin, and C#/Dart recheck](#bash-php-kotlin-and-cdart-recheck-2026-12-27), and the verdict table below. Statements such as "console-only" describe what the packages offered at audit time, not the shipped feature set.
 
 ## Six-language follow-up: C#, Dart, Swift, Java, Rust, Go (2026-12-27)
 
@@ -102,6 +105,26 @@ The rest of this document preserves the original audit, with updates in the [Six
 4. **Rust** — wire fourth: MIT toolchain plus in-house runner is clean, but pure Rust/Miri limits, noisy panics, and a ~0.7-0.9 s cold load make it the most constrained of the four.
 5. **C# and Dart** — deferred as browser-only; do not add browser or external-service dependencies to the Node-worker architecture for them.
 
+## Bash, PHP, Kotlin, and C#/Dart recheck (2026-12-27)
+
+**Criterion:** same as the six-language follow-up — a package-only runtime must be an npm/WebAssembly package that runs deterministically inside the existing Node worker, with no system toolchain, no browser DOM, and no external service. All probes were run in Node 24.18.0 on macOS arm64 from unpacked package tarballs; nothing was added to EasyLog's `package.json` for rejected candidates.
+
+| Language | Runtime evaluated | Package size / license | Runs in Node worker? | Observed timings | Diagnostics | Verdict |
+| --- | --- | --- | --- | --- | --- | --- |
+| Bash | `@everruns/bashkit-wasm@0.25.0` | 21.9 MB unpacked / ~21 MB cache; 8.7 MB tarball download; MIT; no deps | **Yes**, `initBashkit(wasmBytes)` once, fresh `new Bash({ timeoutMs })` per run | Init < 100 ms; first run ~70 ms; warm runs < 20 ms | Syntax errors thrown as `parse error at line L, column C: ...`; runtime `bash: line N: message` on stderr; `set -e` exits 1 with empty stderr | **Adopted — console-only Bash runtime** |
+| PHP | `php-wasm@0.2.0` (`PhpNode`, PHP 8.4) | 94.7 MB unpacked / 23.0 MB tarball download; dual `(Apache-2.0 OR GPL-2.0-only)` — EasyLog elects **Apache-2.0**; no deps | **Yes**, one `PhpNode` per worker, `await binary` once, `refresh()` after every run | Init ~0.6 s; runs ~10–20 ms; `refresh()` ~10 ms | Inline `Warning:`/`Deprecated:`/`Parse error:`/`Fatal error:` text on the `output` listener, with `php-wasm run script on line N`; `php://stderr`/`error_log()` on the `error` listener; `run()` returns 2 for parse/fatal errors | **Adopted — console-only PHP runtime** |
+| Kotlin | `@live-codes/kotlin-wasm@0.4.1` | 67.5 MB npm unpacked / ~71 MB server response; 70.3 MB tarball download; Apache-2.0; no deps | **Yes**, `createCompiler()` once per worker, `run()` returns structured result | Compiler create ~2.8 s; first run ~5 s; warm runs ~3.8–4.0 s; warm compile error ~250–300 ms | `errors[]` as `Main.kt:LINE:COL: error: message` (`exitCode: null`); runtime exceptions carry full Wasm stack, first line kept; own `timeoutMs` stops runaway programs | **Adopted — console-only Kotlin runtime (Node 24+ host)** |
+| C# | `@live-codes/blazor-wasm@0.1.1` (recheck) | 51.6 MB unpacked; needs a Blazor document host | **No** | — | — | **Deferred — unchanged** |
+| C# | `csharp-wasm-runner@0.0.3-a` (recheck) | small runner; expects a browser page | **No** — uses `window.config`/`window.location` and `document.createElement`/`head`/`querySelector` | — | — | **Rejected — browser-only** |
+| Dart | `@live-codes/dart-wasm@0.7.0` (recheck) | 46.4 MB unpacked; MIT | **No** — `createCompiler` throws `ReferenceError: self is not defined`; compiler uses `new Worker(blobUrl)`/`MessageChannel`, runner needs `document` and an iframe | — | — | **Deferred — unchanged** |
+
+**Notes and limits:**
+
+- **Bash (`@everruns/bashkit-wasm`):** a real Bash interpreter in WebAssembly with an in-memory virtual filesystem mounted at `/home/user` and bashkit's built-in utilities (`grep`, `sed`, `awk`, `jq`, `find`, ...); there is no host filesystem, network, real subprocess, or stdin access. Arrays, functions, loops, pipelines, heredocs, `[[ ]]`, and parameter expansion work. `BashOptions.timeoutMs` is a cooperative wall-clock deadline for yielding commands (`sleep 10` with 500 ms fails with `resource limit exceeded: execution timeout (500ms)`); a CPU spin (`while true; do :; done`) hits the 10,000-command limit in ~64 ms with `resource limit exceeded: maximum command count exceeded (10000)`; blocking loops without a yield are covered by the parent `syncTimeoutMs` watchdog. Parse errors are thrown before execution; some parse errors surface on stderr at runtime with exit status 2. Rejected alternatives: `@capsule-run/bash-wasm@0.2.0` needs additional packages and setup, and `@ai-ecoverse/wasm-bash@5.3.0-30` is GPL-3.0-or-later (incompatible with EasyLog's MIT license).
+- **PHP (`php-wasm`):** Apache-2.0 is elected from the dual `(Apache-2.0 OR GPL-2.0-only)` license; the package ships both `LICENSE` (Apache 2.0) and `LICENSE-GPL`. `PhpNode` emits output through `output` and `error` listeners; one instance is reused per worker and `refresh()` resets functions, classes, and globals between edits. Snippets without `<?php`/`<?=` get `<?php ` prepended without shifting line numbers (`<?= ... ?>` works as-is). `run()` returns a `pib_run` status rather than the script's `exit(N)` code: `exit(3)`, `die(...)`, `exit(0)`, and `return 7` all return 0, so exit codes are not surfaced (documented limitation). Fatal and parse errors return 2. `STDIN` is undefined and interactive stdin is unavailable. An infinite loop blocks synchronously and is stopped by the parent `syncTimeoutMs` watchdog. The earlier audit's `@php-wasm/node` verdict (GPL-2.0-or-later) is superseded by this dual-licensed package and the Apache-2.0 election.
+- **Kotlin (`@live-codes/kotlin-wasm`):** compiles `Main.kt` with the K2 compiler to WasmGC and runs it in-process; `createCompiler()` is reused per worker. Compile errors are structured as `Main.kt:LINE:COL: error: message` (possibly several, with `exitCode: null` and empty `stderr`); runtime failures put the exception and Wasm stack in `errors[0]` and mirror it on `stderr` with `exitCode: 1`; `timeoutMs` failures report `Program did not finish within N s.` and preserve stdout. A file without `fun main()` otherwise compiles and exits 0 silently, so the parser reports `Kotlin programs need a fun main() entry point`. `kotlin.system.exitProcess` (and `kotlin.system.*`) is unavailable in this target, so exit codes are not supported; stdin is not offered. The compiler image requires WasmGC and Wasm exception handling: Node 24+ works out of the box; Node 22–23 needs `--experimental-wasm-exnref`. Because the package compiles and runs in a single call, the backend stays in the `compiling` heartbeat phase for the whole call and relies on the package's own `timeoutMs` program limit rather than the parent `syncTimeoutMs` watchdog. Console-only.
+- **C# and Dart (recheck):** no new Node-portable package was found. C# remains on `@live-codes/blazor-wasm@0.1.1` (Blazor browser host); `csharp-wasm-runner@0.0.3-a` reads `window.config`/`window.location` and creates DOM elements, so it cannot run in the Node worker. Dart remains on `@live-codes/dart-wasm@0.7.0`, whose compiler spawns a Web Worker from a blob and whose runner needs a `document` iframe. Both stay deferred.
+
 ## Verdict at a glance
 
 | Language | Verdict | Recommended runtime | npm unpacked size | Works in Node today? |
@@ -109,15 +132,18 @@ The rest of this document preserves the original audit, with updates in the [Six
 | JavaScript / TypeScript | Already supported natively | Node.js VM runner | bundled | Yes |
 | Python | **Strong** → adopted as the sole Python runtime | `pyodide` | 13.2 MB | **Yes, tested** |
 | Lua | **Strong** → adopted as the sole Lua runtime | `wasmoon` | 0.4 MB | **Yes, tested** |
+| Bash | **Good** → adopted for Bash, console-only, sandboxed in-memory VFS | `@everruns/bashkit-wasm` | 21.9 MB | **Yes, implemented** |
+| PHP | **Good** → adopted for PHP, console-only, Apache-2.0 elected | `php-wasm` (PHP 8.4) | 94.7 MB | **Yes, implemented** |
 | C / C++ | **Good** → adopted as the sole C/C++ runtime | `@live-codes/clang-wasm` | 28.6 MB (about 84 MB expanded) | **Yes, tested** |
 | Java | **Good** → adopted for Java, console-only | `@live-codes/java-wasm` | 7.8 MB | **Yes, implemented** |
+| Kotlin | **Good** → adopted for Kotlin, console-only, Node 24+ host | `@live-codes/kotlin-wasm` | 67.5 MB | **Yes, implemented** |
 | Go | **Good for scratchpads** → adopted for Go, console-only, Yaegi interpreter limits | `@browserrun/go` + `@bjorn3/browser_wasi_shim` | 39.8 MB | **Yes, implemented** |
 | Swift | **Good** → adopted for Swift, console-only | `@live-codes/swift-wasm` | 73.8 MB | **Yes, implemented** |
 | Rust | **Experimental** → adopted for Rust, console-only, pure Rust + std | `@live-codes/wasm-rustc` + `@bjorn3/browser_wasi_shim` | 59.5 MB | **Yes, implemented** |
 | C# | Browser-only today; no Node/WASI package found | `@live-codes/blazor-wasm` (or stale `csharp-wasm-runner`) | 51.6 MB (or 25.2 MB) | No — needs DOM/Blazor host |
 | Dart | Browser-only today; compiler needs Web Worker, runner needs iframe | `@live-codes/dart-wasm` | 46.4 MB | No — needs Web Worker + DOM |
 | Ruby | Possible later; very large download | `@ruby/wasm-wasi` + `@ruby/3.4-wasm-wasi` | 0.5 MB + 92.7 MB | Official WASI build; not tested here |
-| PHP | Do not bundle; not supported | `@php-wasm/node` | 29.5 MB | Node package exists, but **GPL-2.0-or-later** |
+| PHP | Superseded → adopted for PHP, console-only | `php-wasm@0.2.0` (replaces `@php-wasm/node`, which was GPL-2.0-or-later) | 94.7 MB | **Yes, implemented** (Apache-2.0 elected) |
 
 ### Recommended rollout order
 
@@ -129,12 +155,15 @@ The rest of this document preserves the original audit, with updates in the [Six
 6. **Go via `@browserrun/go` + WASI shim** — done: Yaegi interpreter runner; console-only, interpreter limits apply.
 7. **Swift via `@live-codes/swift-wasm`** — done: structured diagnostics and runtime traps; console-only, 73.8 MB lazy download.
 8. **Rust via `@live-codes/wasm-rustc` + WASI shim** — done: MIT toolchain with in-house Miri runner; console-only, pure Rust + `std` only, panic tail cleaned.
-9. **C# and Dart** — deferred: current packages are browser-only (Blazor host; Web Worker plus iframe/document).
-10. **Ruby and PHP** — not planned for now. System-runtime adapters were dropped when EasyLog moved to package-only runtimes, and PHP's WASM runtime is GPL-2.0-or-later.
+9. **Bash via `@everruns/bashkit-wasm`** — done: MIT sandboxed interpreter; console-only, in-memory VFS, no host filesystem/network/stdin.
+10. **PHP via `php-wasm@0.2.0`** — done: PHP 8.4 with Apache-2.0 elected from the dual license; console-only, no exit status/STDIN.
+11. **Kotlin via `@live-codes/kotlin-wasm`** — done: K2 compiler + WasmGC runtime; console-only, requires `fun main()`, Node 24+ host.
+12. **C# and Dart** — deferred: current packages are browser-only (Blazor host; Web Worker plus iframe/document), rechecked 2026-12-27.
+13. **Ruby** — not planned for now: official WASI builds exist but were not evaluated or wired; system-runtime adapters were dropped when EasyLog moved to package-only runtimes.
 
 ## Full package scorecard (original audit)
 
-> Rows below reflect the 2026-12-26 audit. For updated results on Java, Go, Swift, Rust, C#, and Dart, see the [Six-language follow-up](#six-language-follow-up-c-dart-swift-java-rust-go-2026-12-27).
+> Rows below reflect the 2026-12-26 audit. For updated results on Java, Go, Swift, Rust, C#, and Dart, see the [Six-language follow-up](#six-language-follow-up-c-dart-swift-java-rust-go-2026-12-27); for Bash, PHP, Kotlin, and the C#/Dart recheck, see [Bash, PHP, Kotlin, and C#/Dart recheck](#bash-php-kotlin-and-cdart-recheck-2026-12-27).
 
 | Package | Version | Published | License | Unpacked | Weekly downloads | Local check | Verdict |
 | --- | --- | --- | --- | ---: | ---: | --- | --- |
@@ -239,10 +268,10 @@ Small programs with loops and captured stdout were used. Times are single-run ob
 - **Practical answer at original audit time:** do not advertise Go support yet. System-runtime adapters were dropped when EasyLog moved to package-only runtimes.
 - **Follow-up (2026-12-27):** `@browserrun/go@0.1.0` (Yaegi v0.16.1 compiled to `wasip1/wasm`) runs in Node through `@bjorn3/browser_wasi_shim` with a small in-house runner. See the Go section of the Six-language follow-up above for timings, diagnostics, and interpreter limits. It runs in EasyLog's package runtime worker.
 
-### Ruby and PHP — possible, with tradeoffs
+### Ruby and PHP — possible, with tradeoffs (PHP superseded 2026-12-27)
 
 - **Ruby:** the official `ruby.wasm` project publishes `@ruby/wasm-wasi` (WASI loader) and per-version builds such as `@ruby/3.4-wasm-wasi` (92.7 MB unpacked), both MIT and actively published in 2026. CRuby in WASI should run in Node's WASI support, but it was not verified in this audit. The download size makes it a lazy-download-only runtime. Pure-Ruby gems can be loaded if placed in the virtual filesystem; native C-extension gems are not available.
-- **PHP:** `@php-wasm/node` is a maintained Node-targeted WASM PHP runtime, but it is **GPL-2.0-or-later**. Bundling or linking it into an MIT extension creates license obligations that need legal review. EasyLog's package-only model skips PHP for now.
+- **PHP:** `@php-wasm/node` is a maintained Node-targeted WASM PHP runtime, but it is **GPL-2.0-or-later**. Bundling or linking it into an MIT extension creates license obligations that need legal review. EasyLog's package-only model skips PHP for now. *(Superseded 2026-12-27: `php-wasm@0.2.0` is dual `(Apache-2.0 OR GPL-2.0-only)`; EasyLog elects Apache-2.0 and ships PHP as a console-only package runtime. See [Bash, PHP, Kotlin, and C#/Dart recheck](#bash-php-kotlin-and-cdart-recheck-2026-12-27).)*
 
 ## Adjacent runtimes (not audited)
 

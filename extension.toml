@@ -3,7 +3,7 @@ name = "EasyLog"
 version = "0.1.0"
 schema_version = 1
 authors = ["Mohamed Tharwat"]
-description = "Live JavaScript, TypeScript, Python, Lua, C/C++, Java, Go, Swift, and Rust scratchpad: runs your file as you type and shows console output and values inline."
+description = "Live JavaScript, TypeScript, Python, Lua, Bash, PHP, C/C++, Java, Kotlin, Go, Swift, and Rust scratchpad: runs your file as you type and shows console output and values inline."
 repository = "https://github.com/mohamedtharwat000/easylog"
 
 [lib]
@@ -12,7 +12,7 @@ version = "0.7.0"
 
 [language_servers.easylog]
 name = "EasyLog"
-languages = ["JavaScript", "TypeScript", "TSX", "Python", "Lua", "C", "C++", "Java", "Go", "Swift", "Rust"]
+languages = ["JavaScript", "TypeScript", "TSX", "Python", "Lua", "Shell Script", "PHP", "C", "C++", "Java", "Kotlin", "Go", "Swift", "Rust"]
 
 [language_servers.easylog.language_ids]
 "JavaScript" = "javascript"
@@ -20,9 +20,12 @@ languages = ["JavaScript", "TypeScript", "TSX", "Python", "Lua", "C", "C++", "Ja
 "TSX" = "typescriptreact"
 "Python" = "python"
 "Lua" = "lua"
+"Shell Script" = "shellscript"
+"PHP" = "php"
 "C" = "c"
 "C++" = "cpp"
 "Java" = "java"
+"Kotlin" = "kotlin"
 "Go" = "go"
 "Swift" = "swift"
 "Rust" = "rust"

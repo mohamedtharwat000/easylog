@@ -128,6 +128,11 @@ export function languageIdFor(filePath: string): string {
       return "python";
     case ".lua":
       return "lua";
+    case ".sh":
+    case ".bash":
+      return "shellscript";
+    case ".php":
+      return "php";
     case ".c":
     case ".h":
       return "c";
@@ -140,6 +145,8 @@ export function languageIdFor(filePath: string): string {
       return "cpp";
     case ".java":
       return "java";
+    case ".kt":
+      return "kotlin";
     case ".go":
       return "go";
     case ".swift":

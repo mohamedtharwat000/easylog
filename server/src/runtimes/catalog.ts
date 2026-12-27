@@ -4,7 +4,17 @@
  * runtime dependencies are pinned here as well so the cache is reproducible.
  */
 
-export type RuntimeId = "pyodide" | "wasmoon" | "clang" | "java" | "go" | "swift" | "rust";
+export type RuntimeId =
+  | "pyodide"
+  | "wasmoon"
+  | "bash"
+  | "php"
+  | "clang"
+  | "java"
+  | "kotlin"
+  | "go"
+  | "swift"
+  | "rust";
 
 export interface RuntimePackage {
   name: string;
@@ -60,6 +70,36 @@ const WASMOON: RuntimeDefinition = {
   ],
 };
 
+const BASH: RuntimeDefinition = {
+  id: "bash",
+  version: "0.25.0",
+  label: "Bash WASM",
+  downloadBytes: 8_665_009,
+  packages: [
+    {
+      name: "@everruns/bashkit-wasm",
+      version: "0.25.0",
+      tarball: "https://registry.npmjs.org/@everruns/bashkit-wasm/-/bashkit-wasm-0.25.0.tgz",
+      integrity: "sha512-u/V/6FXaxB8Re27f0F8OS+XEE43b57OHT+O0QK2V3yb0qWSvNlBJEmx58j4/Ie2hK7Seu8a5vdl9xNt4ht+ghA==",
+    },
+  ],
+};
+
+const PHP: RuntimeDefinition = {
+  id: "php",
+  version: "0.2.0",
+  label: "PHP WASM",
+  downloadBytes: 23_048_354,
+  packages: [
+    {
+      name: "php-wasm",
+      version: "0.2.0",
+      tarball: "https://registry.npmjs.org/php-wasm/-/php-wasm-0.2.0.tgz",
+      integrity: "sha512-wID1a+RuyIlgk414FoBKM5z9UZ0sD4gl8Lu4fqy3K7d6kdZhfiC9u1/s3xJo5Is8ebj3VLiCVyp9INyZcgLuoA==",
+    },
+  ],
+};
+
 const CLANG: RuntimeDefinition = {
   id: "clang",
   version: "0.3.0",
@@ -110,6 +150,21 @@ const JAVA: RuntimeDefinition = {
       version: "0.1.0",
       tarball: "https://registry.npmjs.org/@live-codes/java-wasm/-/java-wasm-0.1.0.tgz",
       integrity: "sha512-9eTN3tTKz368xMgHSeT7PcaXxw8APmi3yLq2QYdAI8QDdc2dK0a8gkk9F6bMK7Cv+T/hNmJnrcp5Hi362/iPqw==",
+    },
+  ],
+};
+
+const KOTLIN: RuntimeDefinition = {
+  id: "kotlin",
+  version: "0.4.1",
+  label: "Kotlin WASM",
+  downloadBytes: 70_312_701,
+  packages: [
+    {
+      name: "@live-codes/kotlin-wasm",
+      version: "0.4.1",
+      tarball: "https://registry.npmjs.org/@live-codes/kotlin-wasm/-/kotlin-wasm-0.4.1.tgz",
+      integrity: "sha512-k8RR+9ftjj+H0AtxnOPiNp52LeFs1ppQp4zj0wabs2GbEl7skWzHS4hv2ndHT+uomxDLp3KNvZWj3RfR34d7kw==",
     },
   ],
 };
@@ -174,8 +229,11 @@ const RUST: RuntimeDefinition = {
 const RUNTIMES: Readonly<Record<RuntimeId, RuntimeDefinition>> = {
   pyodide: PYODIDE,
   wasmoon: WASMOON,
+  bash: BASH,
+  php: PHP,
   clang: CLANG,
   java: JAVA,
+  kotlin: KOTLIN,
   go: GO,
   swift: SWIFT,
   rust: RUST,

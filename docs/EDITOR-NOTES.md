@@ -218,24 +218,32 @@ All settings are optional and have the same names, defaults, and ranges in both 
 
 **Runtimes:**
 
-JavaScript/TypeScript use the built-in Node.js VM runner. Python, Lua, C/C++, Java, Go, Swift, and Rust always run from pinned npm/WebAssembly packages; EasyLog does not discover or use system toolchains, and legacy `EASYLOG_PYTHON`, `EASYLOG_LUA`, `EASYLOG_CC`, and `EASYLOG_CXX` overrides are ignored.
+JavaScript/TypeScript use the built-in Node.js VM runner. Python, Lua, Bash, PHP, C/C++, Java, Kotlin, Go, Swift, and Rust always run from pinned npm/WebAssembly packages; EasyLog does not discover or use system toolchains, and legacy `EASYLOG_PYTHON`, `EASYLOG_LUA`, `EASYLOG_CC`, and `EASYLOG_CXX` overrides are ignored.
 
 | Language | Runtime | Package |
 | --- | --- | --- |
 | Python | Pyodide (CPython in WebAssembly) | `pyodide@314.0.8` |
 | Lua | wasmoon (Lua 5.4 in WebAssembly) | `wasmoon@1.16.0` |
+| Bash | Bash WASM sandboxed interpreter (console-only) | `@everruns/bashkit-wasm@0.25.0` |
+| PHP | PHP 8.4 in WebAssembly (console-only) | `php-wasm@0.2.0` (Apache-2.0 elected) |
 | C | Clang WASM with bundled sysroot | `@live-codes/clang-wasm@0.3.0` |
 | C++ | Clang WASM with bundled sysroot | `@live-codes/clang-wasm@0.3.0` |
 | Java | Java WASM (javac + TeaVM; console-only) | `@live-codes/java-wasm@0.1.0` |
+| Kotlin | Kotlin WASM K2 compiler + WasmGC runtime (console-only) | `@live-codes/kotlin-wasm@0.4.1` |
 | Go | Yaegi interpreter (console-only) | `@browserrun/go@0.1.0` + `@bjorn3/browser_wasi_shim@0.4.2` |
 | Swift | Swift WASM compiler and linker (console-only) | `@live-codes/swift-wasm@0.1.0` |
 | Rust | Miri interpreter (console-only) | `@live-codes/wasm-rustc@0.2.0` + `@bjorn3/browser_wasi_shim@0.4.2` |
 
 - Runtime packages are downloaded from npm on first use, checked against pinned SHA-512 hashes, and unpacked into `~/.easylog/runtimes/<id>/<version>/`. Both editors share the cache, and later runs work offline. `EASYLOG_RUNTIME_DIR` moves the cache root. Downloads and compilation do not count against `timeoutMs` or `syncTimeoutMs`.
-- Package runtimes execute in a forked Node worker (`server/dist/easylog-worker.cjs`). While the worker is loading or compiling, the server answers heartbeats on its behalf; once user code starts, the normal `syncTimeoutMs` watchdog applies, and the worker is killed with `SIGKILL` if it stops responding. The next edit starts a fresh worker.
+- Package runtimes execute in a forked Node worker (`server/dist/easylog-worker.cjs`). While the worker is loading or compiling, the server answers heartbeats on its behalf; once user code starts, the normal `syncTimeoutMs` watchdog applies, and the worker is killed with `SIGKILL` if it stops responding. The next edit starts a fresh worker. Kotlin compiles and runs in one package call, so the backend keeps the compiling phase for the whole call and relies on the package's `timeoutMs` program limit instead of the synchronous watchdog.
 - **Python (Pyodide):** the document folder and workspace cwd are mounted read-write into Pyodide's virtual filesystem, so local imports and relative file reads work. On Windows, host drive paths are translated into POSIX mount points under `/easylog-host/`. Top-level `await` and `asyncio` tasks are limited by `timeoutMs`; blocking Python code is stopped by `syncTimeoutMs`. Threads, subprocesses, `input()`, and third-party C-extension wheels are not available.
 - **Lua (wasmoon):** each edit runs in a fresh Lua 5.4 state. Blocking Lua code is stopped by `syncTimeoutMs`.
+- **Bash (bashkit):** each edit runs in a fresh in-memory virtual filesystem under `/home/user` with only bashkit's built-in utilities; there is no host filesystem, network, subprocess, or stdin access. `timeoutMs` stops yielding scripts (including `sleep`); blocking loops are stopped by `syncTimeoutMs`. Parser errors are mapped to their source line, and `bash: line N:` stderr messages become errors on that line. Console-only.
+- **PHP (php-wasm):** one PHP 8.4 instance is reused per worker and reset with `refresh()` after every run so functions, classes, and globals do not leak between edits. Snippets without `<?php`/`<?=` get an opening tag prepended on line 1. Inline warnings, notices, parse errors, and fatal errors map to their reported line; `exit()`/`die()` status codes are not surfaced and STDIN is unavailable. Console-only.
 - **C/C++ (Clang WASM):** each edit compiles the instrumented source and runs the program with the bundled sysroot. Compilation happens in the worker while the server answers heartbeats; blocking program code is stopped by `syncTimeoutMs`. Extra include/link flags, system libraries, and project build systems are not supported.
+- **Java (java-wasm):** one source file is compiled as `Main.java` against TeaVM's Java 21 subset; compile errors map to source lines and runtime failures are reported at line 0. Console-only.
+- **Kotlin (kotlin-wasm):** each edit is compiled and run as `Main.kt` with a required top-level `fun main()`. Compile diagnostics map to source line and column; runtime exceptions keep earlier stdout and are reported at line 0. The compiler needs a Node.js 24+ host (Node 22–23 need `--experimental-wasm-exnref`). JVM-only APIs (`java.*`, `kotlin.system.exitProcess`, Gradle projects) are unavailable. Console-only.
+- **Go / Swift / Rust:** Go runs `main.go` under Yaegi (requires `func main()`), Swift uses a core sysroot without Foundation, and Rust runs pure Rust + `std` under Miri (no Cargo). All three are console-only.
 
 **Environment variables and advanced overrides:**
 
